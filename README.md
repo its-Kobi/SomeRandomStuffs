@@ -18,4 +18,4 @@ In the app's Settings, choose a provider, provide the model and API key, then us
 
 ## Current scope
 
-Provider settings and connection testing are functional. OpenAI-compatible chat completion requests can carry image URLs and tool definitions. Screen capture, computer input, voice, the transparent overlay, streaming agent loop, and safety confirmations remain planned; see [docs/PROGRESS.md](docs/PROGRESS.md). Platform implementations will remain behind crate-level traits so non-Windows backends can be added later.
+Provider settings and connection testing are functional. The task panel now contains a prompt-driven screen observe/plan/act loop with Windows DXGI-backed capture, sampled frame diffing, JPEG downscaling, and a recording-only input backend; this deliverable is pending its required CI verification. OpenAI-compatible, Anthropic, and Gemini adapters support image-bearing requests, tool calls, and streaming. Real computer input, overlay, voice, and confirmation controls remain planned; see [docs/PROGRESS.md](docs/PROGRESS.md). Platform interfaces remain behind traits so non-Windows backends can be added later.

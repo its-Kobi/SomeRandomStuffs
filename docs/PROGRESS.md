@@ -6,10 +6,12 @@
 - Repository hygiene, initial build/run documentation, and Bloom SVG asset.
 
 ## Partial
-- Provider connection checks cover all configured built-ins. Completion currently speaks OpenAI-compatible chat; Anthropic/Gemini generation adapters, streaming, and tool execution are not yet wired into an agent loop.
+- Anthropic and Gemini generation adapters, image payloads, tool-call mapping, and SSE text streaming have been added in the same unverified deliverable 3 change.
+- Deliverable 3 code is implemented but is not complete until its Windows CI build, Clippy, and tests pass. Screen capture uses xcap's Windows desktop-capture backend; only the first/primary display is currently observed.
+- Input execution remains recording-only through `StubInput`; actions do not operate the real computer. Screenshot crop, user-confirmation handling, platform DPI coordinate mapping, and UI Automation remain unimplemented.
 - Settings UI is functional for provider/model/key selection; credential behavior has not been exercised interactively on a Windows desktop.
 
 ## Next
-1. Deliverable 3: screen capture/frame diff, downscale/encoding, and the observe-decide-act text loop.
-2. Add the animated overlay and platform-backed input.
-3. Add speech, streaming/action batching, then safety controls and packaging.
+1. Verify deliverable 3 in CI; fix failures before marking it complete.
+2. Add the animated overlay and real platform-backed input.
+3. Add speech, safety controls, packaging, and finish provider routing/action batching.

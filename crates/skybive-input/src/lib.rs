@@ -25,6 +25,17 @@ impl ActionExecutor for StubInput {
     }
 }
 
+/// Requests per-monitor-v2 DPI awareness before creating windows, so capture pixels and input
+/// coordinates use the same physical-pixel space. An existing manifest policy may take precedence.
+#[cfg(windows)]
+pub fn enable_per_monitor_dpi_awareness() {
+    let context = (-4isize) as *mut std::ffi::c_void;
+    let _ = unsafe { set_process_dpi_awareness_context_native(context) };
+}
+
+#[cfg(not(windows))]
+pub fn enable_per_monitor_dpi_awareness() {}
+
 /// Windows desktop input. Instantiation is gated by the app's explicit per-session consent toggle.
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -225,4 +236,6 @@ unsafe extern "system" {
     fn send_input_native(count: u32, inputs: *const NativeInput, size: i32) -> u32;
     #[link_name = "GetSystemMetrics"]
     fn get_system_metrics_native(index: i32) -> i32;
+    #[link_name = "SetProcessDpiAwarenessContext"]
+    fn set_process_dpi_awareness_context_native(context: *mut std::ffi::c_void) -> i32;
 }

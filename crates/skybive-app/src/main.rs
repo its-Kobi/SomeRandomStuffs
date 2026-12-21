@@ -1,6 +1,8 @@
 mod settings;
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    skybive_input::enable_per_monitor_dpi_awareness();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([680.0, 650.0])

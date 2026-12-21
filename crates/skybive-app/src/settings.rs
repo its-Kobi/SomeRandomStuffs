@@ -11,15 +11,53 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const SERVICE: &str = "com.skybive.desktop";
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(450);
+
+const BG: Color32 = Color32::from_rgb(242, 248, 253);
+const CARD: Color32 = Color32::from_rgb(255, 255, 255);
+const CARD_SOFT: Color32 = Color32::from_rgb(246, 250, 254);
+const INK: Color32 = Color32::from_rgb(22, 42, 62);
+const MUTED: Color32 = Color32::from_rgb(93, 116, 137);
+const ACCENT: Color32 = Color32::from_rgb(38, 148, 222);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(224, 241, 253);
+const ACCENT_DEEP: Color32 = Color32::from_rgb(18, 95, 158);
+const BORDER: Color32 = Color32::from_rgb(214, 229, 242);
+const OK: Color32 = Color32::from_rgb(31, 138, 88);
+const OK_SOFT: Color32 = Color32::from_rgb(230, 247, 238);
+const WARN: Color32 = Color32::from_rgb(178, 108, 22);
+const WARN_BG: Color32 = Color32::from_rgb(255, 247, 228);
+
+#[derive(Default)]
+struct UiActions {
+    switch_tab: Option<bool>,
+    switch_role: Option<ModelRole>,
+    save_key: bool,
+    commit_key: bool,
+    remove_key: bool,
+    save_settings: bool,
+    test: bool,
+    run_agent: bool,
+    approve: bool,
+    deny: bool,
+    start_recording: bool,
+    stop_recording: bool,
+}
 
 pub struct SettingsApp {
     config: AppConfig,
     active_role: ModelRole,
     api_key_input: String,
+    saved_key_value: String,
+    saved_roles: [bool; 4],
     custom_url: String,
-    saved_key: bool,
+    dirty_since: Option<Instant>,
+    last_saved_at: Option<Instant>,
+    save_error: Option<String>,
+    load_error: Option<String>,
+    styled: bool,
     status: String,
     test_rx: Option<Receiver<Result<(), String>>>,
     testing: bool,
@@ -56,18 +94,35 @@ enum VoiceUiMessage {
 
 impl SettingsApp {
     pub fn load() -> Self {
-        let config = read_config().unwrap_or_default();
+        let (config, load_error) = match read_config() {
+            Ok(config) => (config, None),
+            Err(error) => (
+                AppConfig::default(),
+                Some(format!("Could not read settings.toml ({error}). Defaults are shown and will overwrite the unreadable file on the next save.")),
+            ),
+        };
         let active_role = ModelRole::Planner;
+        let saved_roles = [
+            !get_key(ModelRole::Planner).unwrap_or_default().is_empty(),
+            !get_key(ModelRole::Vision).unwrap_or_default().is_empty(),
+            !get_key(ModelRole::SpeechToText).unwrap_or_default().is_empty(),
+            !get_key(ModelRole::TextToSpeech).unwrap_or_default().is_empty(),
+        ];
         let key = get_key(active_role).unwrap_or_default();
         let custom_url = config.profile(active_role).base_url.clone();
-        let saved_key = !key.is_empty();
         Self {
             config,
             active_role,
+            saved_key_value: key.clone(),
             api_key_input: key,
+            saved_roles,
             custom_url,
-            saved_key,
-            status: "Ready. Add a provider key to test the connection.".into(),
+            dirty_since: None,
+            last_saved_at: None,
+            save_error: None,
+            load_error,
+            styled: false,
+            status: "Ready. Pick a provider, enter a model and API key, then test the connection.".into(),
             test_rx: None,
             testing: false,
             show_agent: true,
@@ -92,23 +147,92 @@ impl SettingsApp {
         }
     }
 
-    fn persist(&mut self) {
-        self.config.profile_mut(self.active_role).base_url = self.custom_url.trim().to_owned();
+    fn has_saved_key(&self) -> bool {
+        self.saved_roles[role_index(self.active_role)]
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty_since = Some(Instant::now());
+    }
+
+    /// Persist provider/model/base-URL changes to settings.toml. Credentials stay in the OS vault.
+    fn persist(&mut self, announce: bool) -> bool {
         match write_config(&self.config) {
-            Ok(()) => self.status = "Settings saved (credential remains in the OS vault).".into(),
-            Err(error) => self.status = format!("Could not save settings: {error}"),
+            Ok(()) => {
+                self.dirty_since = None;
+                self.last_saved_at = Some(Instant::now());
+                self.save_error = None;
+                if announce {
+                    self.status = "Settings saved to settings.toml.".into();
+                }
+                true
+            }
+            Err(error) => {
+                self.dirty_since = None;
+                self.save_error = Some(error.to_string());
+                self.status = format!("Could not save settings: {error}");
+                false
+            }
+        }
+    }
+
+    fn flush_now(&mut self) {
+        if self.dirty_since.is_some() {
+            self.persist(false);
+        }
+    }
+
+    fn flush_due_save(&mut self) {
+        if matches!(self.dirty_since, Some(since) if since.elapsed() >= SAVE_DEBOUNCE) {
+            self.persist(false);
+        }
+    }
+
+    fn switch_role(&mut self, role: ModelRole) {
+        if role == self.active_role {
+            return;
+        }
+        self.commit_key_silent();
+        self.flush_now();
+        self.active_role = role;
+        let key = get_key(role).unwrap_or_default();
+        self.api_key_input = key.clone();
+        self.saved_key_value = key;
+        self.custom_url = self.config.profile(role).base_url.clone();
+        self.test_rx = None;
+        self.testing = false;
+    }
+
+    /// Save a changed API key automatically when the field loses focus, a role/tab switches, or the app closes.
+    fn commit_key_silent(&mut self) -> bool {
+        let trimmed = self.api_key_input.trim().to_owned();
+        if trimmed.is_empty() || trimmed == self.saved_key_value.trim() {
+            return false;
+        }
+        match set_key(self.active_role, &trimmed) {
+            Ok(()) => {
+                self.saved_key_value = trimmed;
+                self.saved_roles[role_index(self.active_role)] = true;
+                self.status = "API key saved to the operating system credential vault.".into();
+                true
+            }
+            Err(_) => {
+                self.status = "Could not access the operating system credential vault.".into();
+                false
+            }
         }
     }
 
     fn save_key(&mut self) {
-        let trimmed = self.api_key_input.trim();
+        let trimmed = self.api_key_input.trim().to_owned();
         if trimmed.is_empty() {
             self.status = "Enter a key before saving it.".into();
             return;
         }
-        match set_key(self.active_role, trimmed) {
+        match set_key(self.active_role, &trimmed) {
             Ok(()) => {
-                self.saved_key = true;
+                self.saved_key_value = trimmed;
+                self.saved_roles[role_index(self.active_role)] = true;
                 self.status = "API key saved to the operating system credential vault.".into();
             }
             Err(_) => self.status = "Could not access the operating system credential vault.".into(),
@@ -119,7 +243,8 @@ impl SettingsApp {
         match delete_key(self.active_role) {
             Ok(()) => {
                 self.api_key_input.clear();
-                self.saved_key = false;
+                self.saved_key_value.clear();
+                self.saved_roles[role_index(self.active_role)] = false;
                 self.status = "Saved API key removed from the operating system vault.".into();
             }
             Err(_) => self.status = "Could not remove the credential from the operating system vault.".into(),
@@ -127,8 +252,13 @@ impl SettingsApp {
     }
 
     fn begin_test(&mut self) {
+        self.commit_key_silent();
+        self.flush_now();
         let profile = self.config.profile(self.active_role).clone();
-        let key = self.api_key_input.trim().to_owned();
+        let mut key = self.api_key_input.trim().to_owned();
+        if key.is_empty() {
+            key = self.saved_key_value.trim().to_owned();
+        }
         if key.is_empty() {
             self.status = "Add an API key before testing the connection.".into();
             return;
@@ -139,7 +269,11 @@ impl SettingsApp {
         }
         let kind = profile.provider;
         let url = if kind == ProviderKind::Custom {
-            self.custom_url.trim().to_owned()
+            if profile.base_url.trim().is_empty() {
+                self.status = "Enter a base URL for the custom provider before testing.".into();
+                return;
+            }
+            profile.base_url.trim().to_owned()
         } else {
             kind.default_base_url().to_owned()
         };
@@ -164,6 +298,10 @@ impl SettingsApp {
     }
 
     fn begin_agent(&mut self) {
+        self.flush_now();
+        if self.active_role == ModelRole::Planner {
+            self.commit_key_silent();
+        }
         let prompt = self.prompt.trim().to_owned();
         if prompt.is_empty() {
             self.agent_status = "Enter a task prompt first.".into();
@@ -366,6 +504,10 @@ impl SettingsApp {
                 return;
             }
         };
+        self.flush_now();
+        if self.active_role == ModelRole::SpeechToText {
+            self.commit_key_silent();
+        }
         let profile = self.config.speech_to_text.clone();
         let key = match get_key(ModelRole::SpeechToText) {
             Ok(key) if !key.is_empty() => key,
@@ -388,6 +530,10 @@ impl SettingsApp {
     }
 
     fn begin_speak(&mut self, text: String) {
+        self.flush_now();
+        if self.active_role == ModelRole::TextToSpeech {
+            self.commit_key_silent();
+        }
         let profile = self.config.text_to_speech.clone();
         let key = match get_key(ModelRole::TextToSpeech) {
             Ok(key) if !key.is_empty() => key,
@@ -431,172 +577,90 @@ impl SettingsApp {
 }
 
 impl eframe::App for SettingsApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Every viewport is cleared to full transparency. The main window paints its own
+        // opaque background, while the floating Bloom viewport stays truly transparent.
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.styled {
+            apply_style(context);
+            self.styled = true;
+        }
         self.poll_test();
         self.poll_agent();
         self.poll_voice();
-        if self.show_agent {
-            context.request_repaint_after(std::time::Duration::from_millis(33));
-        } else if self.testing || self.agent_running {
-            context.request_repaint_after(std::time::Duration::from_millis(120));
+        self.flush_due_save();
+        if context.input(|input| input.viewport().close_requested()) {
+            self.commit_key_silent();
+            self.flush_now();
         }
-        let mut save_key_requested = false;
-        let mut remove_key_requested = false;
-        let mut test_requested = false;
-        let mut save_settings_requested = false;
-        let mut run_agent_requested = false;
-        let mut approve_requested = false;
-        let mut deny_requested = false;
-        let mut start_recording_requested = false;
-        let mut stop_recording_requested = false;
-        egui::CentralPanel::default().frame(egui::Frame::default().fill(Color32::from_rgb(239, 249, 255))).show(context, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("✿").size(35.0).color(Color32::from_rgb(44, 153, 232)));
-                ui.vertical(|ui| {
-                    ui.heading(RichText::new("SkyBive").color(Color32::from_rgb(24, 61, 93)));
-                    ui.label(RichText::new(format!("v{} · Bring your own keys · Screen-aware desktop assistant", env!("CARGO_PKG_VERSION"))).color(Color32::from_rgb(92, 126, 151)));
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.selectable_label(self.show_agent, "Task").clicked() { self.show_agent = true; }
-                if ui.selectable_label(!self.show_agent, "Provider settings").clicked() { self.show_agent = false; }
-            });
-            ui.separator();
-            ui.add_space(8.0);
-            if self.show_agent {
-                let time = context.input(|input| input.time);
-                ui.vertical_centered(|ui| draw_bloom(ui, time));
-                egui::Frame::default().fill(Color32::from_white_alpha(210)).rounding(egui::Rounding::same(18.0)).inner_margin(egui::Margin::symmetric(16.0, 8.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("●").color(if self.agent_running { Color32::from_rgb(35, 177, 209) } else { Color32::from_rgb(101, 171, 216) }));
-                        ui.label(RichText::new(if self.agent_running { "Thinking" } else { "Ready when you are" }).color(Color32::from_rgb(36, 70, 101)));
-                        if self.agent_running && ui.small_button("Stop").clicked() {
-                            if let Some(cancel) = &self.agent_cancel { cancel.store(true, Ordering::Relaxed); }
-                        }
-                    });
-                });
-                ui.add_space(12.0);
-                ui.label(RichText::new("Describe what you want to do").strong().color(Color32::from_rgb(24, 61, 93)));
-                ui.add(egui::TextEdit::multiline(&mut self.prompt)
-                    .hint_text("For example: Find the document window and tell me its title")
-                    .desired_rows(4).desired_width(f32::INFINITY));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.agent_running, egui::Button::new(if self.agent_running { "Working…" } else { "Observe and plan" }).min_size(Vec2::new(150.0, 34.0))).clicked() {
-                        run_agent_requested = true;
-                    }
-                    ui.checkbox(&mut self.overlay_enabled, "Floating Bloom");
-                });
-                ui.horizontal(|ui| {
-                    ui.add_enabled(!self.agent_running, egui::Checkbox::new(&mut self.real_input_enabled, "Allow real mouse and keyboard input for the next task"));
-                    ui.label(RichText::new("Off by default").small().color(Color32::from_rgb(92, 126, 151)));
-                });
-                ui.add_enabled(!self.agent_running, egui::Checkbox::new(&mut self.confirm_actions, "Ask me to approve each action before it runs"));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let recording = self.recording.is_some();
-                    let can_toggle = !self.agent_running && !self.voice_busy;
-                    if ui.add_enabled(can_toggle, egui::Button::new(if recording { "Stop & transcribe" } else { "Record voice" })).clicked() {
-                        if recording { stop_recording_requested = true; } else { start_recording_requested = true; }
-                    }
-                    if self.voice_busy { ui.spinner(); }
-                    ui.add_enabled(!self.agent_running, egui::Checkbox::new(&mut self.speak_replies, "Speak final replies aloud"));
-                });
-                ui.label(RichText::new(&self.voice_status).small().color(Color32::from_rgb(103, 125, 142)));
-                ui.add_space(8.0);
-                egui::Frame::default().fill(Color32::from_white_alpha(190)).rounding(egui::Rounding::same(12.0)).inner_margin(12.0).show(ui, |ui| {
-                    ui.label(RichText::new(&self.agent_status).color(Color32::from_rgb(45, 76, 101)));
-                    if !self.agent_text.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(&self.agent_text).color(Color32::from_rgb(45, 76, 101)));
-                    }
-                    for action in &self.agent_actions {
-                        ui.label(RichText::new(format!("Executed action: {}", action_summary(action))).small().color(Color32::from_rgb(92, 126, 151)));
-                    }
-                    for action in &self.agent_rejected {
-                        ui.label(RichText::new(format!("Denied action: {}", action_summary(action))).small().color(Color32::from_rgb(166, 96, 40)));
-                    }
-                });
-                if let Some(pending) = &self.pending_approval {
-                    ui.add_space(8.0);
-                    egui::Frame::default().fill(Color32::from_rgb(255, 247, 224)).rounding(egui::Rounding::same(12.0)).inner_margin(12.0).show(ui, |ui| {
-                        ui.label(RichText::new("Approve this action?").strong().color(Color32::from_rgb(120, 73, 10)));
-                        ui.label(RichText::new(action_summary(&pending.action)).color(Color32::from_rgb(80, 56, 20)));
-                        ui.horizontal(|ui| {
-                            if ui.button("Approve").clicked() { approve_requested = true; }
-                            if ui.button("Deny").clicked() { deny_requested = true; }
-                        });
-                    });
-                }
-                ui.add_space(8.0);
-                ui.label(RichText::new("Safety: screen frames and requested screenshot crops are sent to your selected planner. Real input is opt-in for each task and resets when it ends. With per-action approval on, every proposed action waits for your Approve or Deny before it runs. Stop prevents later actions but cannot undo input already sent. Avoid sensitive screens.").small().color(Color32::from_rgb(103, 125, 142)));
-            } else {
-                ui.label(RichText::new("MODEL ROLE").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
-                egui::ComboBox::from_id_salt("role_select")
-                    .selected_text(self.active_role.label())
-                    .show_ui(ui, |ui| {
-                        for role in ModelRole::ALL {
-                            if ui.selectable_value(&mut self.active_role, role, role.label()).clicked() {
-                                self.api_key_input = get_key(role).unwrap_or_default();
-                                self.saved_key = !self.api_key_input.is_empty();
-                                self.custom_url = self.config.profile(role).base_url.clone();
+        if let Some(since) = self.dirty_since {
+            let remaining = SAVE_DEBOUNCE.saturating_sub(since.elapsed());
+            context.request_repaint_after(remaining.max(Duration::from_millis(16)));
+        }
+        if self.show_agent {
+            context.request_repaint_after(Duration::from_millis(33));
+        } else if self.testing || self.agent_running || self.voice_busy {
+            context.request_repaint_after(Duration::from_millis(120));
+        }
+
+        let mut actions = UiActions::default();
+        draw_header(context, self, &mut actions);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default().fill(BG))
+            .show(context, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::default()
+                        .inner_margin(egui::Margin::symmetric(20.0, 0.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add_space(14.0);
+                            if self.show_agent {
+                                self.draw_task_tab(ui, &mut actions);
+                            } else {
+                                self.draw_settings_tab(ui, &mut actions);
                             }
-                        }
-                    });
-                ui.add_space(12.0);
-                let profile = self.config.profile_mut(self.active_role);
-                ui.label(RichText::new("PROVIDER").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
-                egui::ComboBox::from_id_salt("provider_select")
-                    .selected_text(profile.provider.label())
-                    .show_ui(ui, |ui| {
-                        for provider in ProviderKind::ALL {
-                            ui.selectable_value(&mut profile.provider, provider, provider.label());
-                        }
-                    });
-                ui.add_space(10.0);
-                ui.label(RichText::new("MODEL NAME").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
-                ui.add(egui::TextEdit::singleline(&mut profile.model).hint_text("e.g. gpt-4o-mini").desired_width(f32::INFINITY));
-                if profile.provider == ProviderKind::Custom {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("OPENAI-COMPATIBLE BASE URL").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
-                    ui.add(egui::TextEdit::singleline(&mut self.custom_url).hint_text("https://your-provider.example/v1").desired_width(f32::INFINITY));
-                } else {
-                    self.custom_url = profile.base_url.clone();
-                }
-                ui.add_space(10.0);
-                ui.label(RichText::new("API KEY").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
-                ui.add(egui::TextEdit::singleline(&mut self.api_key_input).password(true).hint_text("Paste key — it is not written to settings.toml").desired_width(f32::INFINITY));
-                ui.horizontal(|ui| {
-                    if ui.button("Save key to OS vault").clicked() { save_key_requested = true; }
-                    if ui.button("Remove saved key").clicked() { remove_key_requested = true; }
-                    ui.label(if self.saved_key { RichText::new("● Key saved in OS vault").color(Color32::from_rgb(38, 139, 91)) } else { RichText::new("○ No saved key").color(Color32::from_rgb(114, 130, 142)) });
+                            ui.add_space(18.0);
+                        });
                 });
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.testing, egui::Button::new(if self.testing { "Testing…" } else { "Test connection" }).min_size(Vec2::new(145.0, 34.0))).clicked() { test_requested = true; }
-                    if ui.button("Save settings").clicked() { save_settings_requested = true; }
-                });
-                ui.add_space(12.0);
-                egui::Frame::default().fill(Color32::from_white_alpha(190)).rounding(egui::Rounding::same(12.0)).inner_margin(12.0).show(ui, |ui| {
-                    ui.label(RichText::new(&self.status).color(Color32::from_rgb(45, 76, 101)));
-                });
-                ui.add_space(8.0);
-                ui.label(RichText::new("Secrets are kept in your OS credential store. Provider response bodies and keys are never logged.").small().color(Color32::from_rgb(103, 125, 142)));
-            }
-        });
+            });
+
         if self.overlay_enabled {
             show_bloom_overlay(context, self.agent_running);
         }
-        if remove_key_requested { self.remove_key(); }
-        else if save_key_requested { self.save_key(); }
-        if save_settings_requested { self.persist(); }
-        if test_requested { self.begin_test(); }
-        if run_agent_requested { self.begin_agent(); }
-        if approve_requested || deny_requested {
+
+        if let Some(show_agent) = actions.switch_tab {
+            if self.show_agent != show_agent {
+                self.commit_key_silent();
+                self.flush_now();
+                self.show_agent = show_agent;
+            }
+        }
+        if let Some(role) = actions.switch_role {
+            self.switch_role(role);
+        }
+        if actions.remove_key {
+            self.remove_key();
+        } else if actions.save_key {
+            self.save_key();
+        } else if actions.commit_key {
+            self.commit_key_silent();
+        }
+        if actions.save_settings {
+            self.commit_key_silent();
+            self.persist(true);
+        }
+        if actions.test {
+            self.begin_test();
+        }
+        if actions.run_agent {
+            self.begin_agent();
+        }
+        if actions.approve || actions.deny {
             if let Some(pending) = self.pending_approval.take() {
-                if approve_requested {
+                if actions.approve {
                     pending.approve();
                     self.agent_status = "Approved action; continuing…".into();
                 } else {
@@ -605,9 +669,475 @@ impl eframe::App for SettingsApp {
                 }
             }
         }
-        if stop_recording_requested { self.finish_recording(); }
-        else if start_recording_requested { self.begin_recording(); }
+        if actions.stop_recording {
+            self.finish_recording();
+        } else if actions.start_recording {
+            self.begin_recording();
+        }
     }
+}
+
+impl SettingsApp {
+    fn draw_task_tab(&mut self, ui: &mut egui::Ui, actions: &mut UiActions) {
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                if self.agent_running {
+                    ui.label(RichText::new("●").size(11.0).color(ACCENT));
+                    ui.label(RichText::new("Working on your task").size(16.0).strong().color(INK));
+                } else {
+                    ui.label(RichText::new("●").size(11.0).color(OK));
+                    ui.label(RichText::new("Ready when you are").size(16.0).strong().color(INK));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.agent_running {
+                        if ui.add(egui::Button::new(RichText::new("Stop task").color(WARN)).rounding(egui::Rounding::same(9.0))).clicked() {
+                            if let Some(cancel) = &self.agent_cancel {
+                                cancel.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            ui.label(RichText::new("SkyBive reads your screen, asks the planner for one step at a time, and acts only when you allow it.").size(12.0).color(MUTED));
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("What should SkyBive do?").size(15.0).strong().color(INK));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{} chars", self.prompt.chars().count())).size(11.0).color(MUTED));
+                });
+            });
+            ui.add_space(6.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.prompt)
+                    .hint_text("For example: Find the document window and tell me its title")
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let run_button = if self.agent_running {
+                    egui::Button::new(RichText::new("Working…").strong())
+                        .rounding(egui::Rounding::same(10.0))
+                        .min_size(Vec2::new(168.0, 36.0))
+                } else {
+                    egui::Button::new(RichText::new("Observe and plan").strong().color(Color32::WHITE))
+                        .fill(ACCENT)
+                        .stroke(egui::Stroke::NONE)
+                        .rounding(egui::Rounding::same(10.0))
+                        .min_size(Vec2::new(168.0, 36.0))
+                };
+                if ui.add_enabled(!self.agent_running, run_button).clicked() {
+                    actions.run_agent = true;
+                }
+                ui.checkbox(&mut self.overlay_enabled, "Floating Bloom overlay");
+                ui.label(RichText::new("transparent · always on top").size(11.0).color(MUTED));
+            });
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.label(RichText::new("Permissions & voice").size(15.0).strong().color(INK));
+            ui.add_space(4.0);
+            ui.add_enabled_ui(!self.agent_running, |ui| {
+                ui.checkbox(&mut self.confirm_actions, "Ask me to approve every action before it runs");
+                ui.checkbox(&mut self.real_input_enabled, "Allow real mouse and keyboard input for the next task");
+            });
+            ui.label(RichText::new("Real input is off by default and resets when the task ends.").size(11.0).color(MUTED));
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+            let recording = self.recording.is_some();
+            let can_toggle = !self.agent_running && !self.voice_busy;
+            ui.horizontal(|ui| {
+                let label = if recording { "Stop & transcribe" } else { "Record voice" };
+                if ui.add_enabled(can_toggle, egui::Button::new(label).rounding(egui::Rounding::same(9.0)).min_size(Vec2::new(132.0, 32.0))).clicked() {
+                    if recording {
+                        actions.stop_recording = true;
+                    } else {
+                        actions.start_recording = true;
+                    }
+                }
+                if self.voice_busy {
+                    ui.spinner();
+                }
+                ui.add_enabled(!self.agent_running, egui::Checkbox::new(&mut self.speak_replies, "Speak final replies aloud"));
+            });
+            ui.add_space(2.0);
+            ui.label(RichText::new(&self.voice_status).size(11.5).color(MUTED));
+        });
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.label(RichText::new("Activity").size(15.0).strong().color(INK));
+            ui.add_space(4.0);
+            ui.label(RichText::new(&self.agent_status).size(13.0).color(INK));
+            if !self.agent_text.is_empty() {
+                ui.add_space(8.0);
+                egui::Frame::default()
+                    .fill(CARD_SOFT)
+                    .rounding(egui::Rounding::same(10.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(&self.agent_text).size(12.5).color(INK));
+                    });
+            }
+            if !self.agent_actions.is_empty() || !self.agent_rejected.is_empty() {
+                ui.add_space(8.0);
+                for action in &self.agent_actions {
+                    ui.label(RichText::new(format!("● Executed: {}", action_summary(action))).size(12.0).color(OK));
+                }
+                for action in &self.agent_rejected {
+                    ui.label(RichText::new(format!("× Denied: {}", action_summary(action))).size(12.0).color(WARN));
+                }
+            }
+            if self.agent_text.is_empty() && self.agent_actions.is_empty() && self.agent_rejected.is_empty() {
+                ui.label(RichText::new("Planner replies and executed actions will appear here.").size(12.0).color(MUTED));
+            }
+        });
+
+        if let Some(pending) = &self.pending_approval {
+            ui.add_space(12.0);
+            egui::Frame::default()
+                .fill(WARN_BG)
+                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(242, 214, 158)))
+                .rounding(egui::Rounding::same(14.0))
+                .inner_margin(egui::Margin::same(16.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Approve this action?").size(15.0).strong().color(Color32::from_rgb(120, 73, 10)));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(action_summary(&pending.action)).size(13.0).color(Color32::from_rgb(80, 56, 20)));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Approve").strong().color(Color32::WHITE)).fill(ACCENT).stroke(egui::Stroke::NONE).rounding(egui::Rounding::same(9.0)).min_size(Vec2::new(92.0, 32.0))).clicked() {
+                            actions.approve = true;
+                        }
+                        if ui.add(egui::Button::new("Deny").rounding(egui::Rounding::same(9.0)).min_size(Vec2::new(92.0, 32.0))).clicked() {
+                            actions.deny = true;
+                        }
+                    });
+                });
+        }
+
+        ui.add_space(10.0);
+        ui.label(RichText::new("Safety: screen frames and requested screenshot crops are sent to your selected planner. Real input is opt-in for each task and resets when it ends. With per-action approval on, every proposed action waits for your Approve or Deny before it runs. Stop prevents later actions but cannot undo input already sent. Avoid sensitive screens.").size(11.0).color(MUTED));
+    }
+
+    fn draw_settings_tab(&mut self, ui: &mut egui::Ui, actions: &mut UiActions) {
+        ui.label(RichText::new("Connect your providers").size(19.0).strong().color(INK));
+        ui.add_space(2.0);
+        ui.label(RichText::new("Each role can use its own provider, model, and key. Provider and model changes save automatically after a short pause, and a new API key is saved as soon as you leave the field.").size(12.0).color(MUTED));
+        if let Some(error) = self.load_error.clone() {
+            ui.add_space(10.0);
+            egui::Frame::default()
+                .fill(WARN_BG)
+                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(242, 214, 158)))
+                .rounding(egui::Rounding::same(12.0))
+                .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(error).size(12.0).color(WARN));
+                });
+        }
+        ui.add_space(12.0);
+
+        ui.horizontal_wrapped(|ui| {
+            for role in ModelRole::ALL {
+                let selected = role == self.active_role;
+                let has_key = self.saved_roles[role_index(role)];
+                let text = RichText::new(format!("{}  {}", if has_key { "●" } else { "○" }, role.label()))
+                    .size(12.5)
+                    .strong()
+                    .color(if selected { ACCENT_DEEP } else { INK });
+                let button = egui::Button::new(text)
+                    .fill(if selected { ACCENT_SOFT } else { CARD })
+                    .stroke(egui::Stroke::new(1.0, if selected { ACCENT } else { BORDER }))
+                    .rounding(egui::Rounding::same(10.0))
+                    .min_size(Vec2::new(126.0, 36.0));
+                if ui.add(button).clicked() && !selected {
+                    actions.switch_role = Some(role);
+                }
+            }
+        });
+        ui.add_space(12.0);
+
+        let has_key = self.has_saved_key();
+        let profile = self.config.profile(self.active_role).clone();
+        let mut provider = profile.provider;
+        let mut model = profile.model.clone();
+        let mut base_url = self.custom_url.clone();
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} configuration", self.active_role.label())).size(15.0).strong().color(INK));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if has_key {
+                        status_pill(ui, "Key saved in OS vault", OK_SOFT, OK, OK);
+                    } else {
+                        status_pill(ui, "No saved key", CARD_SOFT, MUTED, Color32::from_rgb(160, 178, 192));
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            field_label(ui, "PROVIDER");
+            egui::ComboBox::from_id_salt("provider_select")
+                .selected_text(provider.label())
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for kind in ProviderKind::ALL {
+                        ui.selectable_value(&mut provider, kind, kind.label());
+                    }
+                });
+            ui.add_space(8.0);
+            field_label(ui, "MODEL");
+            ui.add(egui::TextEdit::singleline(&mut model).hint_text("e.g. gpt-4o-mini").desired_width(f32::INFINITY));
+            if provider == ProviderKind::Custom {
+                ui.add_space(8.0);
+                field_label(ui, "BASE URL (OPENAI-COMPATIBLE)");
+                ui.add(egui::TextEdit::singleline(&mut base_url).hint_text("https://your-provider.example/v1").desired_width(f32::INFINITY));
+            } else {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("Endpoint: {}", provider.default_base_url())).size(11.0).color(MUTED));
+            }
+            ui.add_space(10.0);
+            field_label(ui, "API KEY");
+            let key_response = ui.add(
+                egui::TextEdit::singleline(&mut self.api_key_input)
+                    .password(true)
+                    .hint_text("Paste key — stored in the OS vault, never in settings.toml")
+                    .desired_width(f32::INFINITY),
+            );
+            if key_response.lost_focus() {
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    actions.save_key = true;
+                } else {
+                    actions.commit_key = true;
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let save_label = if has_key { "Update key in OS vault" } else { "Save key to OS vault" };
+                if ui.add(egui::Button::new(save_label).rounding(egui::Rounding::same(9.0))).clicked() {
+                    actions.save_key = true;
+                }
+                if has_key && ui.add(egui::Button::new(RichText::new("Remove saved key").color(WARN)).rounding(egui::Rounding::same(9.0))).clicked() {
+                    actions.remove_key = true;
+                }
+            });
+            ui.add_space(2.0);
+            ui.label(RichText::new("Leaving the key field with a new value saves it automatically. Keys are kept in Windows Credential Manager and never written to settings.toml.").size(11.0).color(MUTED));
+        });
+
+        let changed = {
+            let stored = self.config.profile_mut(self.active_role);
+            let changed = stored.provider != provider || stored.model != model || stored.base_url != base_url;
+            if changed {
+                stored.provider = provider;
+                stored.model = model;
+                stored.base_url = base_url.clone();
+            }
+            changed
+        };
+        if changed {
+            self.custom_url = base_url;
+            self.mark_dirty();
+        }
+
+        ui.add_space(12.0);
+        let failed = self.status.starts_with("Connection test failed")
+            || self.status.starts_with("Connection failed")
+            || self.status.starts_with("Could not")
+            || self.status.starts_with("Enter a ")
+            || self.status.starts_with("Add an ");
+        let status_text = self.status.clone();
+        let save_error = self.save_error.clone();
+        let testing = self.testing;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                let test_label = if testing { "Testing…" } else { "Test connection" };
+                let test_button = egui::Button::new(RichText::new(test_label).strong().color(Color32::WHITE))
+                    .fill(ACCENT)
+                    .stroke(egui::Stroke::NONE)
+                    .rounding(egui::Rounding::same(10.0))
+                    .min_size(Vec2::new(158.0, 36.0));
+                if ui.add_enabled(!testing, test_button).clicked() {
+                    actions.test = true;
+                }
+                if ui.add(egui::Button::new("Save now").rounding(egui::Rounding::same(10.0)).min_size(Vec2::new(96.0, 36.0))).clicked() {
+                    actions.save_settings = true;
+                }
+                if testing {
+                    ui.spinner();
+                }
+            });
+            ui.add_space(8.0);
+            egui::Frame::default()
+                .fill(if failed { WARN_BG } else { CARD_SOFT })
+                .rounding(egui::Rounding::same(10.0))
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(&status_text).size(12.5).color(if failed { WARN } else { INK }));
+                    if let Some(error) = &save_error {
+                        ui.label(RichText::new(format!("Last save error: {error}")).size(11.5).color(WARN));
+                    }
+                });
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new("Settings are stored per user in %APPDATA%\\SkyBive\\settings.toml. Provider response bodies and API keys are never logged.").size(11.0).color(MUTED));
+    }
+}
+
+fn role_index(role: ModelRole) -> usize {
+    match role {
+        ModelRole::Planner => 0,
+        ModelRole::Vision => 1,
+        ModelRole::SpeechToText => 2,
+        ModelRole::TextToSpeech => 3,
+    }
+}
+
+fn apply_style(context: &egui::Context) {
+    let mut style = (*context.style()).clone();
+    style.visuals = egui::Visuals::light();
+    style.visuals.panel_fill = BG;
+    style.visuals.window_fill = CARD;
+    style.visuals.extreme_bg_color = Color32::from_rgb(238, 245, 252);
+    style.visuals.faint_bg_color = Color32::from_rgb(246, 250, 254);
+    style.visuals.override_text_color = Some(INK);
+    style.visuals.selection.bg_fill = ACCENT;
+    style.visuals.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+    style.visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(235, 243, 250);
+    style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(235, 243, 250);
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    style.visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.inactive.rounding = egui::Rounding::same(9.0);
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(224, 239, 251);
+    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(224, 239, 251);
+    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.hovered.rounding = egui::Rounding::same(9.0);
+    style.visuals.widgets.active.bg_fill = Color32::from_rgb(206, 231, 249);
+    style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(206, 231, 249);
+    style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.active.rounding = egui::Rounding::same(9.0);
+    style.visuals.widgets.open.bg_fill = Color32::from_rgb(224, 239, 251);
+    style.visuals.widgets.open.weak_bg_fill = Color32::from_rgb(224, 239, 251);
+    style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.open.rounding = egui::Rounding::same(9.0);
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(14.0, 7.0);
+    style.spacing.interact_size.y = 30.0;
+    context.set_style(style);
+}
+
+fn draw_header(context: &egui::Context, app: &SettingsApp, actions: &mut UiActions) {
+    egui::TopBottomPanel::top("skybive_header")
+        .frame(
+            egui::Frame::default()
+                .fill(CARD)
+                .inner_margin(egui::Margin::symmetric(20.0, 12.0))
+                .stroke(egui::Stroke::new(1.0, BORDER)),
+        )
+        .show(context, |ui| {
+            let time = context.input(|input| input.time);
+            ui.horizontal(|ui| {
+                draw_bloom_mark(ui, 40.0, time);
+                ui.add_space(6.0);
+                let brand_width = (ui.available_width() - 190.0).max(260.0);
+                ui.allocate_ui_with_layout(Vec2::new(brand_width, 42.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("SkyBive").size(22.0).strong().color(INK));
+                        pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")), ACCENT_SOFT, ACCENT_DEEP);
+                    });
+                    ui.label(RichText::new("Screen-aware desktop assistant · bring your own keys").size(12.0).color(MUTED));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if app.save_error.is_some() {
+                        status_pill(ui, "Save failed", WARN_BG, WARN, WARN);
+                    } else if app.dirty_since.is_some() {
+                        status_pill(ui, "Saving…", ACCENT_SOFT, ACCENT_DEEP, ACCENT);
+                    } else if app.last_saved_at.is_some() {
+                        status_pill(ui, "All changes saved", OK_SOFT, OK, OK);
+                    } else {
+                        status_pill(ui, "Auto-save on", CARD_SOFT, MUTED, Color32::from_rgb(150, 175, 195));
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let task_text = RichText::new("Assistant").size(13.5).strong().color(if app.show_agent { Color32::WHITE } else { INK });
+                let task_button = egui::Button::new(task_text)
+                    .fill(if app.show_agent { ACCENT } else { CARD_SOFT })
+                    .stroke(if app.show_agent { egui::Stroke::NONE } else { egui::Stroke::new(1.0, BORDER) })
+                    .rounding(egui::Rounding::same(10.0))
+                    .min_size(Vec2::new(132.0, 34.0));
+                if ui.add(task_button).clicked() && !app.show_agent {
+                    actions.switch_tab = Some(true);
+                }
+                let providers_text = RichText::new("Provider settings").size(13.5).strong().color(if app.show_agent { INK } else { Color32::WHITE });
+                let providers_button = egui::Button::new(providers_text)
+                    .fill(if app.show_agent { CARD_SOFT } else { ACCENT })
+                    .stroke(if app.show_agent { egui::Stroke::new(1.0, BORDER) } else { egui::Stroke::NONE })
+                    .rounding(egui::Rounding::same(10.0))
+                    .min_size(Vec2::new(152.0, 34.0));
+                if ui.add(providers_button).clicked() && app.show_agent {
+                    actions.switch_tab = Some(false);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("Floating Bloom: {}", if app.overlay_enabled { "on" } else { "off" })).size(11.5).color(MUTED));
+                });
+            });
+        });
+}
+
+fn card<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::default()
+        .fill(CARD)
+        .stroke(egui::Stroke::new(1.0, BORDER))
+        .rounding(egui::Rounding::same(14.0))
+        .inner_margin(egui::Margin::same(16.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add_contents(ui)
+        })
+        .inner
+}
+
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.0).strong().color(MUTED));
+}
+
+fn pill(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) {
+    egui::Frame::default()
+        .fill(fill)
+        .rounding(egui::Rounding::same(999.0))
+        .inner_margin(egui::Margin::symmetric(9.0, 3.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(10.5).strong().color(color));
+        });
+}
+
+fn status_pill(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32, dot: Color32) {
+    egui::Frame::default()
+        .fill(fill)
+        .rounding(egui::Rounding::same(999.0))
+        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(RichText::new("●").size(9.0).color(dot));
+                ui.label(RichText::new(text).size(11.0).strong().color(color));
+            });
+        });
 }
 
 fn action_summary(action: &Action) -> String {
@@ -631,7 +1161,7 @@ fn show_bloom_overlay(context: &egui::Context, acting: bool) {
     let id = egui::ViewportId::from_hash_of("skybive_bloom_overlay");
     let viewport = egui::ViewportBuilder::default()
         .with_title("SkyBive Bloom")
-        .with_inner_size([164.0, 194.0])
+        .with_inner_size([172.0, 200.0])
         .with_position([878.0, 18.0])
         .with_always_on_top()
         .with_decorations(false)
@@ -641,22 +1171,31 @@ fn show_bloom_overlay(context: &egui::Context, acting: bool) {
         .with_taskbar(false)
         .with_active(false);
     context.show_viewport_immediate(id, viewport, |overlay_context, _class| {
-        overlay_context.request_repaint_after(std::time::Duration::from_millis(33));
+        overlay_context.request_repaint_after(Duration::from_millis(33));
         let time = overlay_context.input(|input| input.time);
         egui::CentralPanel::default()
-            .frame(egui::Frame::default().fill(Color32::TRANSPARENT))
+            .frame(egui::Frame::default().fill(Color32::TRANSPARENT).inner_margin(0.0))
             .show(overlay_context, |ui| {
+                ui.add_space(6.0);
                 ui.vertical_centered(|ui| {
                     draw_bloom(ui, time);
-                    ui.label(RichText::new("SkyBive").strong().color(Color32::from_rgb(20, 54, 86)));
                     egui::Frame::default()
-                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 226))
-                        .rounding(egui::Rounding::same(16.0))
-                        .inner_margin(egui::Margin::symmetric(12.0, 5.0))
+                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 214))
+                        .rounding(egui::Rounding::same(999.0))
+                        .inner_margin(egui::Margin::symmetric(11.0, 3.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("SkyBive").size(12.0).strong().color(Color32::from_rgb(20, 54, 86)));
+                        });
+                    ui.add_space(4.0);
+                    egui::Frame::default()
+                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 214))
+                        .rounding(egui::Rounding::same(999.0))
+                        .inner_margin(egui::Margin::symmetric(11.0, 5.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("●").color(if acting { Color32::from_rgb(23, 172, 215) } else { Color32::from_rgb(112, 188, 222) }));
-                                ui.label(RichText::new(if acting { "Working" } else { "Ready" }).color(Color32::from_rgb(35, 69, 98)));
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(RichText::new("●").size(10.0).color(if acting { Color32::from_rgb(23, 172, 215) } else { Color32::from_rgb(112, 188, 222) }));
+                                ui.label(RichText::new(if acting { "Working" } else { "Ready" }).size(11.5).strong().color(Color32::from_rgb(35, 69, 98)));
                             });
                         });
                 });
@@ -664,12 +1203,17 @@ fn show_bloom_overlay(context: &egui::Context, acting: bool) {
     });
 }
 
+fn draw_bloom_mark(ui: &mut egui::Ui, side: f32, time: f64) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+    paint_bloom(ui.painter(), rect.center(), side, time);
+}
+
 fn draw_bloom(ui: &mut egui::Ui, time: f64) {
     let pulse = 1.0 + (time * 1.8).sin() as f32 * 0.035;
-    let side = 104.0 * pulse;
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
-    let center = rect.center();
-    let painter = ui.painter();
+    draw_bloom_mark(ui, 104.0 * pulse, time);
+}
+
+fn paint_bloom(painter: &egui::Painter, center: egui::Pos2, side: f32, _time: f64) {
     painter.circle_filled(center, side * 0.46, Color32::from_rgba_unmultiplied(75, 197, 255, 34));
     painter.circle_filled(center, side * 0.40, Color32::from_rgb(42, 177, 245));
     let petal_colors = [

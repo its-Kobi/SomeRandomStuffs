@@ -5,8 +5,8 @@ fn main() -> eframe::Result<()> {
     skybive_input::enable_per_monitor_dpi_awareness();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([680.0, 650.0])
-            .with_min_inner_size([600.0, 560.0]),
+            .with_inner_size([760.0, 720.0])
+            .with_min_inner_size([640.0, 580.0]),
         ..Default::default()
     };
     eframe::run_native(

@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (for example v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo build --release --workspace 2>&1 | Tee-Object -FilePath build.log
+          $buildExit = $LASTEXITCODE
+          if ($buildExit -ne 0) {
+            Select-String -Path build.log -Pattern '^error(\[|:)|^\s+--> |^\s+= |^help:' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+          }
+          exit $buildExit
+      - name: Clippy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | Tee-Object -FilePath clippy.log
+          $clippyExit = $LASTEXITCODE
+          if ($clippyExit -ne 0) {
+            Select-String -Path clippy.log -Pattern '^error(\[|:)|^warning:|^\s+--> |^\s+= |^help:' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+          }
+          exit $clippyExit
+      - name: Test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test --workspace 2>&1 | Tee-Object -FilePath test.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Select-String -Path test.log -Pattern '^error(\[|:)|^warning:|^failures:|^test .* FAILED|^\s+--> |^\s+= |^help:' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+          }
+          exit $testExit
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content Cargo.toml -Raw
+          $version = ([regex]::Match($manifest, '(?ms)\[workspace\.package\].*?version\s*=\s*"([^"]+)"')).Groups[1].Value
+          if (-not $version) { throw 'Could not read the workspace version from Cargo.toml.' }
+          $tag = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' } else { '${{ inputs.tag }}' }
+          if (-not $tag) { throw 'A release tag is required.' }
+          if ($tag -ne "v$version" -and -not $tag.StartsWith("v$version-")) {
+            Write-Warning "Tag $tag does not match workspace version $version."
+          }
+          $name = "SkyBive-$tag-windows-x64"
+          $stage = "dist/$name"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/skybive-app.exe "$stage/skybive-app.exe"
+          Copy-Item README.md, docs/PROGRESS.md, LICENSE-MIT, LICENSE-APACHE "$stage/"
+          Copy-Item assets "$stage/assets" -Recurse
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip" -CompressionLevel Optimal
+          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content "dist/SHA256SUMS.txt" -Encoding ascii
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "archive=dist/$name.zip" >> $env:GITHUB_OUTPUT
+      - name: Verify package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-Item target/release/skybive-app.exe
+          $magic = [System.IO.File]::ReadAllBytes($exe.FullName)[0..1]
+          if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) { throw 'Release executable is not a Windows PE binary.' }
+          if ($exe.Length -lt 1000000) { throw "Release executable is unexpectedly small ($($exe.Length) bytes)." }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path 'dist/*.zip'))
+          try {
+            $entries = $zip.Entries | ForEach-Object { ($_.FullName -replace '\\', '/') }
+            if (-not ($entries -contains 'skybive-app.exe')) { throw 'Archive is missing skybive-app.exe.' }
+            if (-not ($entries -contains 'README.md')) { throw 'Archive is missing README.md.' }
+            if (-not ($entries -contains 'LICENSE-MIT') -or -not ($entries -contains 'LICENSE-APACHE')) { throw 'Archive is missing license files.' }
+          } finally {
+            $zip.Dispose()
+          }
+          Get-Content dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skybive-windows-${{ steps.package.outputs.version }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $tag = '${{ steps.package.outputs.tag }}'
+          $archive = '${{ steps.package.outputs.archive }}'
+          $notes = @"
+          Windows x64 build produced by GitHub Actions on ``windows-latest``.
+
+          Archive contents:
+          - ``skybive-app.exe`` — the SkyBive desktop app for Windows x64
+          - ``README.md``, ``docs/PROGRESS.md``, ``LICENSE-MIT``, ``LICENSE-APACHE``, ``assets/``
+
+          Verify the download with ``SHA256SUMS.txt``. SkyBive is bring-your-own-keys: open **Provider settings** after launch, choose a provider, enter a model and API key, save the key to the OS vault, and use **Test connection**.
+          "@
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $archive dist/SHA256SUMS.txt --clobber
+          } else {
+            gh release create $tag $archive dist/SHA256SUMS.txt --target "${{ github.sha }}" --title "SkyBive $tag" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

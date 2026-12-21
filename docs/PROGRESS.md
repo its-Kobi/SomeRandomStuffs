@@ -3,15 +3,22 @@
 ## Finished
 - Deliverables 1–2: six-crate workspace, release build configuration, native provider settings UI, OS credential-vault integration, connection checks for six provider families, and OpenAI-compatible chat request/response with image and function-tool payloads.
 - Deliverable 3: continuous bounded screen capture pump, sampled frame diffing, JPEG downscale, prompt-driven observe-decide-act loop, normalized action schema/validation, OpenAI-compatible + Anthropic + Gemini vision/tool requests and SSE streams, recording-only input, and animated task panel with Stop.
-- Windows CI verified Release build, strict Clippy, workspace tests, and exe upload in run [50818240238](https://github.com/its-Kobi/SomeRandomStuffs/actions/runs/50818240238).
-- Repository hygiene, initial build/run documentation, and Bloom SVG asset.
+- Deliverable 4: separate transparent, topmost, mouse-pass-through Bloom/status viewport (Windows CI green; hands-on transparency remains unverified).
+- Deliverable 5: native Windows `SendInput` backend with pointer movement, clicks, drags, bounded wheel scrolling, Unicode text, common shortcuts, task-scoped consent, per-monitor-v2 DPI awareness, exact-title window focus, and a small built-in-app launch allowlist.
+- Screenshot crops: `screenshot_crop` is advertised as a tool, crops the current frame locally with normalized bounds clamping, and attaches the crop to the next provider request (OpenAI-compatible, Anthropic, and Gemini image payloads).
+- Per-action confirmation: `AgentLoop` consults an `ActionApprover` before every non-`Done` action; the app's **Ask me to approve each action before it runs** toggle (on by default) shows Approve/Deny in the task panel, reports denials back to the planner, and stays cancellable with Stop.
+- Voice: `skybive-audio` provides default-microphone capture (cpal), mono 16-bit PCM WAV encoding, and asynchronous WAV playback on Windows. The task panel can record and transcribe into the prompt with the Speech to text role and speak the final reply with the Text to speech role (OpenAI or custom OpenAI-compatible `/audio/transcriptions` and `/audio/speech`).
+- Deliverable 9: release automation in `.github/workflows/release.yml` builds, lints and tests on `windows-latest`, packages `SkyBive-<tag>-windows-x64.zip` with the executable, docs, Bloom asset and MIT/Apache-2.0 license files, writes `SHA256SUMS.txt`, and publishes a GitHub Release for `v*` tags (or manual dispatch).
 
 ## Partial
-- Capture currently observes only the primary display. A native Windows `SendInput` backend maps normalized coordinates to the primary monitor and supports pointer movement, clicks, drags, scrolling, Unicode text and common shortcuts. It is opt-in per session; the first CI attempt exposed and fixed a native symbol-link issue, and the follow-up passed build, Clippy and tests in run [50822104426](https://github.com/its-Kobi/SomeRandomStuffs/actions/runs/50822104426). Tool availability, bounded scrolling, cancellable waits, and DPI-aware mapping passed build, strict Clippy, and tests in run [50824990885](https://github.com/its-Kobi/SomeRandomStuffs/actions/runs/50824990885). The provider URL routing correction passed CI in run [50827072983](https://github.com/its-Kobi/SomeRandomStuffs/actions/runs/50827072983). The exact-title focus and whitelisted app-launch additions are pending verification. Consent is now task-scoped and resets at task end; the UI avoids echoing typed text into its action history. Windows startup now requests per-monitor-v2 DPI awareness so capture and input operate in physical-pixel space. Focusing a visible window by exact title and launching a small whitelist of Windows built-in apps are now supported. Screenshot crops, per-action approval, and UI Automation are not implemented. Unsupported actions fail explicitly.
-- The separate transparent, always-on-top, mouse-pass-through Bloom/status viewport passes Windows CI in run [50820701649](https://github.com/its-Kobi/SomeRandomStuffs/actions/runs/50820701649). Hands-on desktop behavior is untested, and the custom cursor is not yet linked to model targets. Voice, interruption hotkey, action-history persistence, and safety confirmations are pending.
-- Settings UI is functional for provider/model/key selection; credential behavior has not been exercised interactively on a Windows desktop.
+- Capture currently observes only the primary display; multi-monitor capture and coordinate mapping beyond the primary monitor are not implemented.
+- Voice uses OpenAI-compatible speech endpoints only and has no interruption hotkey or streaming speech; microphone and speaker behavior is compiled and unit-tested but not exercised interactively in CI.
+- The Vision and Planner roles still share the planner's provider in the task loop; dedicated model routing is not wired.
+- Settings credential storage and the floating overlay are covered by CI builds only; they have not been exercised interactively on a Windows desktop.
+- `AskUser` remains unsupported and is not advertised to the model. Action-history persistence is not implemented.
 
 ## Next
-1. Deliverable 4: separate transparent topmost overlay with the Bloom, cursor, label and status pill.
-2. Deliverable 5: real Windows input backend and multi-monitor coordinate mapping.
-3. Deliverables 6–9: voice, model routing/action batching, safety, and packaging.
+1. Route planner and vision steps through separate profiles, and refine action batching.
+2. Multi-monitor capture and per-monitor coordinate mapping.
+3. Interruption hotkey, persisted action history, and optional installer/code signing.
+4. UI Automation actions and broader app allowlists.

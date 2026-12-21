@@ -12,5 +12,6 @@ keyring = "3"
 skybive-core = { path = "../skybive-core" }
 skybive-capture = { path = "../skybive-capture" }
 skybive-input = { path = "../skybive-input" }
+skybive-audio = { path = "../skybive-audio" }
 tokio.workspace = true
 toml = "0.8"

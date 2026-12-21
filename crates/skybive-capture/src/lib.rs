@@ -54,6 +54,28 @@ impl Frame {
         let jpeg = self.jpeg(max_width, quality)?;
         Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
     }
+
+    /// Copy a normalized `(x, y, width, height)` rectangle into a new frame. Bounds are clamped to
+    /// the frame and the result is always at least one pixel in each dimension.
+    pub fn crop_normalized(&self, x: f32, y: f32, width: f32, height: f32) -> Result<Self> {
+        if ![x, y, width, height].into_iter().all(f32::is_finite) {
+            return Err(anyhow!("Crop rectangle must contain finite coordinates"));
+        }
+        let left = ((x.clamp(0.0, 1.0) * self.width as f32).floor() as u32).min(self.width - 1);
+        let top = ((y.clamp(0.0, 1.0) * self.height as f32).floor() as u32).min(self.height - 1);
+        let right = (((x + width).clamp(0.0, 1.0) * self.width as f32).ceil() as u32).max(left + 1).min(self.width);
+        let bottom = (((y + height).clamp(0.0, 1.0) * self.height as f32).ceil() as u32).max(top + 1).min(self.height);
+        let crop_width = right - left;
+        let crop_height = bottom - top;
+        let mut rgba = Vec::with_capacity((crop_width * crop_height * 4) as usize);
+        let row_bytes = self.width as usize * 4;
+        for row in top..bottom {
+            let start = row as usize * row_bytes + left as usize * 4;
+            let end = start + crop_width as usize * 4;
+            rgba.extend_from_slice(&self.rgba[start..end]);
+        }
+        Self::new(crop_width, crop_height, rgba)
+    }
 }
 
 /// A capture backend is deliberately synchronous and small; polling can be moved to a worker.
@@ -293,5 +315,32 @@ mod tests {
     #[test]
     fn rejects_invalid_buffer() {
         assert!(Frame::new(4, 4, vec![0; 15]).is_err());
+    }
+
+    #[test]
+    fn crop_normalized_copies_only_the_requested_region() {
+        let mut rgba = vec![0u8; 8 * 8 * 4];
+        for y in 2..6 {
+            for x in 1..5 {
+                let offset = (y * 8 + x) * 4;
+                rgba[offset..offset + 4].copy_from_slice(&[10, 20, 30, 255]);
+            }
+        }
+        let frame = Frame::new(8, 8, rgba).unwrap();
+        let crop = frame.crop_normalized(0.0, 0.25, 0.75, 0.5).unwrap();
+        assert_eq!((crop.width, crop.height), (6, 4));
+        // Source pixel (1, 2) is the first pixel of the crop; (0, 2) is outside the crop.
+        assert_eq!(&crop.rgba[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&crop.rgba[4..8], &[10, 20, 30, 255]);
+        assert_eq!(&crop.rgba[3 * 6 * 4 + 4..3 * 6 * 4 + 8], &[10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn crop_normalized_clamps_out_of_bounds_and_rejects_non_finite_input() {
+        let frame = Frame::new(10, 4, vec![255; 10 * 4 * 4]).unwrap();
+        let crop = frame.crop_normalized(0.9, 0.75, 0.5, 0.5).unwrap();
+        assert_eq!((crop.width, crop.height), (1, 1));
+        assert!(frame.crop_normalized(f32::NAN, 0.0, 0.5, 0.5).is_err());
+        assert!(frame.crop_normalized(0.0, 0.0, f32::INFINITY, 0.5).is_err());
     }
 }

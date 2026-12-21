@@ -1,7 +1,8 @@
 use eframe::egui::{self, Color32, RichText, Vec2};
 use keyring::Entry;
 use skybive_core::{
-    Action, AgentLoop, AgentRun, AppConfig, HttpProvider, ModelRole, Provider, ProviderEvent, ProviderKind,
+    Action, AgentLoop, AgentRun, AppConfig, ChannelApprover, HttpProvider, ModelRole, PendingApproval,
+    Provider, ProviderEvent, ProviderKind,
 };
 #[cfg(windows)]
 use skybive_input::WindowsInput;
@@ -25,6 +26,7 @@ pub struct SettingsApp {
     show_agent: bool,
     overlay_enabled: bool,
     real_input_enabled: bool,
+    confirm_actions: bool,
     prompt: String,
     agent_status: String,
     agent_text: String,
@@ -32,11 +34,24 @@ pub struct SettingsApp {
     agent_running: bool,
     agent_cancel: Option<Arc<AtomicBool>>,
     agent_actions: Vec<Action>,
+    agent_rejected: Vec<Action>,
+    approval_rx: Option<Receiver<PendingApproval>>,
+    pending_approval: Option<PendingApproval>,
+    speak_replies: bool,
+    recording: Option<skybive_audio::Recorder>,
+    voice_busy: bool,
+    voice_status: String,
+    voice_rx: Option<Receiver<VoiceUiMessage>>,
 }
 
 enum AgentUiMessage {
     Text(String),
     Finished(Result<AgentRun, String>),
+}
+
+enum VoiceUiMessage {
+    Transcript(Result<String, String>),
+    Status(String),
 }
 
 impl SettingsApp {
@@ -58,6 +73,7 @@ impl SettingsApp {
             show_agent: true,
             overlay_enabled: true,
             real_input_enabled: false,
+            confirm_actions: true,
             prompt: String::new(),
             agent_status: "Ready. Enter a desktop task to inspect the screen.".into(),
             agent_text: String::new(),
@@ -65,6 +81,14 @@ impl SettingsApp {
             agent_running: false,
             agent_cancel: None,
             agent_actions: Vec::new(),
+            agent_rejected: Vec::new(),
+            approval_rx: None,
+            pending_approval: None,
+            speak_replies: false,
+            recording: None,
+            voice_busy: false,
+            voice_status: "Voice: optional. Save a Speech to text key in Provider settings to dictate.".into(),
+            voice_rx: None,
         }
     }
 
@@ -168,9 +192,23 @@ impl SettingsApp {
             let (tx, rx) = mpsc::channel();
             self.agent_rx = Some(rx);
             self.agent_running = true;
-            self.agent_status = "Capturing screen and asking the planner…".into();
+            self.agent_status = if self.confirm_actions {
+                "Capturing screen and asking the planner… You will approve each action.".into()
+            } else {
+                "Capturing screen and asking the planner…".into()
+            };
             self.agent_text.clear();
             self.agent_actions.clear();
+            self.agent_rejected.clear();
+            self.pending_approval = None;
+            let approval_tx = if self.confirm_actions {
+                let (approval_tx, approval_rx) = mpsc::channel();
+                self.approval_rx = Some(approval_rx);
+                Some(approval_tx)
+            } else {
+                self.approval_rx = None;
+                None
+            };
             thread::spawn(move || {
                 let event_sender = tx.clone();
                 let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
@@ -184,6 +222,9 @@ impl SettingsApp {
                         );
                         let input = WindowsInput;
                         let mut agent = AgentLoop::new(capture, input).with_cancellation(cancellation);
+                        if let Some(approval_tx) = approval_tx {
+                            agent = agent.with_approver(Box::new(ChannelApprover::new(approval_tx)));
+                        }
                         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
                         let text_tx = event_sender.clone();
                         let event_task = tokio::spawn(async move {
@@ -219,18 +260,33 @@ impl SettingsApp {
                     self.agent_running = false;
                     self.agent_cancel = None;
                     self.real_input_enabled = false;
+                    self.approval_rx = None;
+                    self.pending_approval = None;
                     match result {
                         Ok(run) => {
                             self.agent_actions = run.executed;
+                            self.agent_rejected = run.rejected;
                             self.agent_status = if run.cancelled {
                                 format!("Stopped after {} planner step(s); already-sent input may have completed.", run.steps)
+                            } else if !self.agent_rejected.is_empty() {
+                                format!("Finished after {} planner step(s); {} proposed action(s) denied. Real-input consent has been reset.", run.steps, self.agent_rejected.len())
                             } else {
                                 format!("Finished after {} planner step(s). Real-input consent has been reset.", run.steps)
                             };
+                            if self.speak_replies && !run.cancelled && !run.final_text.trim().is_empty() {
+                                self.begin_speak(run.final_text);
+                            }
                         }
                         Err(error) => self.agent_status = format!("Task failed: {error}"),
                     }
                     finished = true;
+                }
+            }
+        }
+        if self.pending_approval.is_none() && !finished {
+            if let Some(receiver) = &self.approval_rx {
+                if let Ok(pending) = receiver.try_recv() {
+                    self.pending_approval = Some(pending);
                 }
             }
         }
@@ -241,9 +297,120 @@ impl SettingsApp {
             if disconnected && !finished {
                 self.agent_running = false;
                 self.real_input_enabled = false;
+                self.approval_rx = None;
+                self.pending_approval = None;
                 self.agent_status = "Task worker stopped unexpectedly.".into();
             }
         }
+    }
+
+    fn poll_voice(&mut self) {
+        let messages: Vec<VoiceUiMessage> = self.voice_rx.as_ref()
+            .map(|receiver| receiver.try_iter().collect())
+            .unwrap_or_default();
+        for message in messages {
+            match message {
+                VoiceUiMessage::Transcript(result) => {
+                    self.voice_busy = false;
+                    match result {
+                        Ok(text) => {
+                            if !self.prompt.is_empty() && !self.prompt.ends_with(char::is_whitespace) {
+                                self.prompt.push(' ');
+                            }
+                            self.prompt.push_str(&text);
+                            self.voice_status = format!("Voice: transcribed {} character(s) into the prompt.", text.chars().count());
+                        }
+                        Err(error) => self.voice_status = format!("Voice: transcription failed: {error}"),
+                    }
+                }
+                VoiceUiMessage::Status(status) => self.voice_status = status,
+            }
+        }
+        let disconnected = self.voice_rx.as_ref()
+            .is_some_and(|receiver| matches!(receiver.try_recv(), Err(TryRecvError::Disconnected)));
+        if disconnected {
+            self.voice_rx = None;
+            self.voice_busy = false;
+        }
+    }
+
+    fn start_voice_job<F>(&mut self, busy: bool, status: String, job: F)
+    where
+        F: FnOnce() -> VoiceUiMessage + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel();
+        self.voice_rx = Some(rx);
+        self.voice_busy = busy;
+        self.voice_status = status;
+        thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+    }
+
+    fn begin_recording(&mut self) {
+        match skybive_audio::Recorder::start() {
+            Ok(recorder) => {
+                self.recording = Some(recorder);
+                self.voice_status = "Voice: recording… click Stop & transcribe when finished.".into();
+            }
+            Err(error) => self.voice_status = format!("Voice: {error}"),
+        }
+    }
+
+    fn finish_recording(&mut self) {
+        let Some(recorder) = self.recording.take() else { return; };
+        let wav = match recorder.stop() {
+            Ok(wav) => wav,
+            Err(error) => {
+                self.voice_status = format!("Voice: {error}");
+                return;
+            }
+        };
+        let profile = self.config.speech_to_text.clone();
+        let key = match get_key(ModelRole::SpeechToText) {
+            Ok(key) if !key.is_empty() => key,
+            _ => {
+                self.voice_status = "Voice: save a Speech to text API key in Provider settings first.".into();
+                return;
+            }
+        };
+        self.start_voice_job(true, "Voice: transcribing recording…".into(), move || {
+            let kind = profile.provider;
+            let url = if kind == ProviderKind::Custom { profile.base_url.trim().to_owned() } else { kind.default_base_url().to_owned() };
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|_| "Could not start the voice runtime".to_owned())
+                .and_then(|runtime| runtime.block_on(async move {
+                    let provider = HttpProvider::new(kind, url, profile.model, key).map_err(|error| error.to_string())?;
+                    provider.transcribe_wav(wav).await.map_err(|error| error.to_string())
+                }));
+            VoiceUiMessage::Transcript(result)
+        });
+    }
+
+    fn begin_speak(&mut self, text: String) {
+        let profile = self.config.text_to_speech.clone();
+        let key = match get_key(ModelRole::TextToSpeech) {
+            Ok(key) if !key.is_empty() => key,
+            _ => {
+                self.voice_status = "Voice: save a Text to speech API key in Provider settings to hear replies.".into();
+                return;
+            }
+        };
+        self.start_voice_job(false, "Voice: synthesizing speech…".into(), move || {
+            let kind = profile.provider;
+            let url = if kind == ProviderKind::Custom { profile.base_url.trim().to_owned() } else { kind.default_base_url().to_owned() };
+            let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .map_err(|_| "Could not start the voice runtime".to_owned())
+                .and_then(|runtime| runtime.block_on(async move {
+                    let provider = HttpProvider::new(kind, url, profile.model, key).map_err(|error| error.to_string())?;
+                    let wav = provider.speak_wav(&text).await.map_err(|error| error.to_string())?;
+                    skybive_audio::play_wav(wav).map_err(|error| error.to_string())
+                }));
+            match result {
+                Ok(()) => VoiceUiMessage::Status("Voice: playing spoken reply.".into()),
+                Err(error) => VoiceUiMessage::Status(format!("Voice: could not speak reply: {error}")),
+            }
+        });
     }
 
     fn poll_test(&mut self) {
@@ -267,6 +434,7 @@ impl eframe::App for SettingsApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_test();
         self.poll_agent();
+        self.poll_voice();
         if self.show_agent {
             context.request_repaint_after(std::time::Duration::from_millis(33));
         } else if self.testing || self.agent_running {
@@ -277,13 +445,17 @@ impl eframe::App for SettingsApp {
         let mut test_requested = false;
         let mut save_settings_requested = false;
         let mut run_agent_requested = false;
+        let mut approve_requested = false;
+        let mut deny_requested = false;
+        let mut start_recording_requested = false;
+        let mut stop_recording_requested = false;
         egui::CentralPanel::default().frame(egui::Frame::default().fill(Color32::from_rgb(239, 249, 255))).show(context, |ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("✿").size(35.0).color(Color32::from_rgb(44, 153, 232)));
                 ui.vertical(|ui| {
                     ui.heading(RichText::new("SkyBive").color(Color32::from_rgb(24, 61, 93)));
-                    ui.label(RichText::new("Bring your own keys · Screen-aware desktop assistant").color(Color32::from_rgb(92, 126, 151)));
+                    ui.label(RichText::new(format!("v{} · Bring your own keys · Screen-aware desktop assistant", env!("CARGO_PKG_VERSION"))).color(Color32::from_rgb(92, 126, 151)));
                 });
             });
             ui.add_space(8.0);
@@ -321,6 +493,18 @@ impl eframe::App for SettingsApp {
                     ui.add_enabled(!self.agent_running, egui::Checkbox::new(&mut self.real_input_enabled, "Allow real mouse and keyboard input for the next task"));
                     ui.label(RichText::new("Off by default").small().color(Color32::from_rgb(92, 126, 151)));
                 });
+                ui.add_enabled(!self.agent_running, egui::Checkbox::new(&mut self.confirm_actions, "Ask me to approve each action before it runs"));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let recording = self.recording.is_some();
+                    let can_toggle = !self.agent_running && !self.voice_busy;
+                    if ui.add_enabled(can_toggle, egui::Button::new(if recording { "Stop & transcribe" } else { "Record voice" })).clicked() {
+                        if recording { stop_recording_requested = true; } else { start_recording_requested = true; }
+                    }
+                    if self.voice_busy { ui.spinner(); }
+                    ui.add_enabled(!self.agent_running, egui::Checkbox::new(&mut self.speak_replies, "Speak final replies aloud"));
+                });
+                ui.label(RichText::new(&self.voice_status).small().color(Color32::from_rgb(103, 125, 142)));
                 ui.add_space(8.0);
                 egui::Frame::default().fill(Color32::from_white_alpha(190)).rounding(egui::Rounding::same(12.0)).inner_margin(12.0).show(ui, |ui| {
                     ui.label(RichText::new(&self.agent_status).color(Color32::from_rgb(45, 76, 101)));
@@ -331,9 +515,23 @@ impl eframe::App for SettingsApp {
                     for action in &self.agent_actions {
                         ui.label(RichText::new(format!("Executed action: {}", action_summary(action))).small().color(Color32::from_rgb(92, 126, 151)));
                     }
+                    for action in &self.agent_rejected {
+                        ui.label(RichText::new(format!("Denied action: {}", action_summary(action))).small().color(Color32::from_rgb(166, 96, 40)));
+                    }
                 });
+                if let Some(pending) = &self.pending_approval {
+                    ui.add_space(8.0);
+                    egui::Frame::default().fill(Color32::from_rgb(255, 247, 224)).rounding(egui::Rounding::same(12.0)).inner_margin(12.0).show(ui, |ui| {
+                        ui.label(RichText::new("Approve this action?").strong().color(Color32::from_rgb(120, 73, 10)));
+                        ui.label(RichText::new(action_summary(&pending.action)).color(Color32::from_rgb(80, 56, 20)));
+                        ui.horizontal(|ui| {
+                            if ui.button("Approve").clicked() { approve_requested = true; }
+                            if ui.button("Deny").clicked() { deny_requested = true; }
+                        });
+                    });
+                }
                 ui.add_space(8.0);
-                ui.label(RichText::new("Safety: screen frames are sent to your selected planner. Real input is opt-in for each task and resets when it ends; enabled model actions control the mouse and keyboard immediately. Stop prevents later actions but cannot undo input already sent. Avoid sensitive screens.").small().color(Color32::from_rgb(103, 125, 142)));
+                ui.label(RichText::new("Safety: screen frames and requested screenshot crops are sent to your selected planner. Real input is opt-in for each task and resets when it ends. With per-action approval on, every proposed action waits for your Approve or Deny before it runs. Stop prevents later actions but cannot undo input already sent. Avoid sensitive screens.").small().color(Color32::from_rgb(103, 125, 142)));
             } else {
                 ui.label(RichText::new("MODEL ROLE").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
                 egui::ComboBox::from_id_salt("role_select")
@@ -396,6 +594,19 @@ impl eframe::App for SettingsApp {
         if save_settings_requested { self.persist(); }
         if test_requested { self.begin_test(); }
         if run_agent_requested { self.begin_agent(); }
+        if approve_requested || deny_requested {
+            if let Some(pending) = self.pending_approval.take() {
+                if approve_requested {
+                    pending.approve();
+                    self.agent_status = "Approved action; continuing…".into();
+                } else {
+                    pending.deny();
+                    self.agent_status = "Denied action; telling the planner…".into();
+                }
+            }
+        }
+        if stop_recording_requested { self.finish_recording(); }
+        else if start_recording_requested { self.begin_recording(); }
     }
 }
 
@@ -411,7 +622,8 @@ fn action_summary(action: &Action) -> String {
         Action::FocusWindow { .. } => "focused matching window".into(),
         Action::Wait { ms } => format!("waited {ms} ms"),
         Action::Done { summary } => format!("completed: {summary}"),
-        Action::ScreenshotCrop { .. } | Action::AskUser { .. } => "unsupported action".into(),
+        Action::ScreenshotCrop { x, y, width, height } => format!("cropped screenshot at ({x:.2}, {y:.2}) sized {width:.2} × {height:.2}"),
+        Action::AskUser { question } => format!("asked: {question}"),
     }
 }
 

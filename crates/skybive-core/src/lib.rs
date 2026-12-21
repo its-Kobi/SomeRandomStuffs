@@ -639,7 +639,7 @@ impl Action {
                 }
             }
             Self::Scroll { dx, dy } => {
-                if !dx.is_finite() || !dy.is_finite() || dx.abs() > 4000.0 || dy.abs() > 4000.0 {
+                if !dx.is_finite() || !dy.is_finite() || dx.abs() > 10.0 || dy.abs() > 10.0 {
                     return Err(anyhow!("Scroll amounts are outside the safe range"));
                 }
             }
@@ -677,7 +677,7 @@ pub fn action_tools() -> Vec<ToolDefinition> {
         ("move_cursor", "Move the assistant cursor to normalized coordinates.", json!({"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}), vec!["x","y"]),
         ("click", "Click at normalized coordinates.", json!({"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1},"button":{"type":"string","enum":["left","right","middle"]},"count":{"type":"integer","minimum":1,"maximum":2}}), vec!["x","y"]),
         ("drag", "Drag from one normalized point to another.", json!({"x1":{"type":"number"},"y1":{"type":"number"},"x2":{"type":"number"},"y2":{"type":"number"}}), vec!["x1","y1","x2","y2"]),
-        ("scroll", "Scroll by horizontal and vertical amounts.", json!({"dx":{"type":"number"},"dy":{"type":"number"}}), vec!["dx","dy"]),
+        ("scroll", "Scroll by horizontal and vertical wheel steps, at most ten per action.", json!({"dx":{"type":"number","minimum":-10,"maximum":10},"dy":{"type":"number","minimum":-10,"maximum":10}}), vec!["dx","dy"]),
         ("type_text", "Type ordinary text into the focused non-password field.", json!({"text":{"type":"string"}}), vec!["text"]),
         ("key", "Press a keyboard shortcut such as Ctrl+L.", json!({"combo":{"type":"string"}}), vec!["combo"]),
         ("wait", "Wait briefly for the interface to settle.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), vec!["ms"]),

@@ -147,7 +147,7 @@ impl SettingsApp {
         }
         #[cfg(windows)]
         if !self.real_input_enabled {
-            self.agent_status = "Enable real input only when you are ready for SkyBive to control the mouse and keyboard.".into();
+            self.agent_status = "Enable real input for this task only if you are ready for SkyBive to control the mouse and keyboard.".into();
             return;
         }
         let profile = self.config.planner.clone();
@@ -218,13 +218,14 @@ impl SettingsApp {
                 AgentUiMessage::Finished(result) => {
                     self.agent_running = false;
                     self.agent_cancel = None;
+                    self.real_input_enabled = false;
                     match result {
                         Ok(run) => {
                             self.agent_actions = run.executed;
                             self.agent_status = if run.cancelled {
-                                format!("Stopped after {} planner step(s); recorded actions were not applied.", run.steps)
+                                format!("Stopped after {} planner step(s); already-sent input may have completed.", run.steps)
                             } else {
-                                format!("Finished after {} planner step(s); input is in safe recording-only mode.", run.steps)
+                                format!("Finished after {} planner step(s). Real-input consent has been reset.", run.steps)
                             };
                         }
                         Err(error) => self.agent_status = format!("Task failed: {error}"),
@@ -239,6 +240,7 @@ impl SettingsApp {
             self.agent_rx = None;
             if disconnected && !finished {
                 self.agent_running = false;
+                self.real_input_enabled = false;
                 self.agent_status = "Task worker stopped unexpectedly.".into();
             }
         }
@@ -316,7 +318,7 @@ impl eframe::App for SettingsApp {
                     ui.checkbox(&mut self.overlay_enabled, "Floating Bloom");
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.real_input_enabled, "Allow real mouse and keyboard input for this session");
+                    ui.add_enabled(!self.agent_running, egui::Checkbox::new(&mut self.real_input_enabled, "Allow real mouse and keyboard input for the next task"));
                     ui.label(RichText::new("Off by default").small().color(Color32::from_rgb(92, 126, 151)));
                 });
                 ui.add_space(8.0);
@@ -327,11 +329,11 @@ impl eframe::App for SettingsApp {
                         ui.label(RichText::new(&self.agent_text).color(Color32::from_rgb(45, 76, 101)));
                     }
                     for action in &self.agent_actions {
-                        ui.label(RichText::new(format!("Planned action: {action:?}")).small().color(Color32::from_rgb(92, 126, 151)));
+                        ui.label(RichText::new(format!("Executed action: {}", action_summary(action))).small().color(Color32::from_rgb(92, 126, 151)));
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Safety: screen frames are sent to your selected planner. Real input is opt-in each session; when enabled, model actions control the mouse and keyboard. Stop cancels the task. Never use this on sensitive screens.").small().color(Color32::from_rgb(103, 125, 142)));
+                ui.label(RichText::new("Safety: screen frames are sent to your selected planner. Real input is opt-in for each task and resets when it ends; enabled model actions control the mouse and keyboard immediately. Stop prevents later actions but cannot undo input already sent. Avoid sensitive screens.").small().color(Color32::from_rgb(103, 125, 142)));
             } else {
                 ui.label(RichText::new("MODEL ROLE").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
                 egui::ComboBox::from_id_salt("role_select")
@@ -394,6 +396,20 @@ impl eframe::App for SettingsApp {
         if save_settings_requested { self.persist(); }
         if test_requested { self.begin_test(); }
         if run_agent_requested { self.begin_agent(); }
+    }
+}
+
+fn action_summary(action: &Action) -> String {
+    match action {
+        Action::MoveCursor { .. } => "moved pointer".into(),
+        Action::Click { button, count, .. } => format!("{button:?} click × {count}"),
+        Action::Drag { .. } => "dragged pointer".into(),
+        Action::Scroll { dx, dy } => format!("scrolled ({dx:.0}, {dy:.0})"),
+        Action::TypeText { text } => format!("typed {} character(s)", text.chars().count()),
+        Action::Key { combo } => format!("pressed {combo}"),
+        Action::Wait { ms } => format!("waited {ms} ms"),
+        Action::Done { summary } => format!("completed: {summary}"),
+        Action::OpenApp { .. } | Action::FocusWindow { .. } | Action::ScreenshotCrop { .. } | Action::AskUser { .. } => "unsupported action".into(),
     }
 }
 

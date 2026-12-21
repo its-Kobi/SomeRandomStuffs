@@ -75,6 +75,7 @@ pub struct SettingsApp {
     agent_rejected: Vec<Action>,
     approval_rx: Option<Receiver<PendingApproval>>,
     pending_approval: Option<PendingApproval>,
+    scroll_to_approval: bool,
     speak_replies: bool,
     recording: Option<skybive_audio::Recorder>,
     voice_busy: bool,
@@ -139,6 +140,7 @@ impl SettingsApp {
             agent_rejected: Vec::new(),
             approval_rx: None,
             pending_approval: None,
+            scroll_to_approval: false,
             speak_replies: false,
             recording: None,
             voice_busy: false,
@@ -309,17 +311,25 @@ impl SettingsApp {
         }
         #[cfg(windows)]
         if !self.real_input_enabled {
-            self.agent_status = "Enable real input for this task only if you are ready for SkyBive to control the mouse and keyboard.".into();
+            self.agent_status = "Nothing ran yet: tick 'Allow SkyBive to control mouse & keyboard for this task' under your prompt, then click Start task again.".into();
             return;
         }
         let profile = self.config.planner.clone();
         let key = match get_key(ModelRole::Planner) {
             Ok(key) if !key.is_empty() => key,
             _ => {
-                self.agent_status = "Save a Planner API key in Settings before running a task.".into();
+                self.agent_status = "No Planner API key is saved. Open Provider settings, select the Planner role, paste the key, then try again.".into();
                 return;
             }
         };
+        if profile.model.trim().is_empty() {
+            self.agent_status = "No Planner model is set. Open Provider settings, select the Planner role, and enter a model name.".into();
+            return;
+        }
+        if profile.provider == ProviderKind::Custom && profile.base_url.trim().is_empty() {
+            self.agent_status = "The Planner custom provider has no base URL. Open Provider settings and add one.".into();
+            return;
+        }
         let kind = profile.provider;
         let url = if kind == ProviderKind::Custom { profile.base_url.trim().to_owned() } else { kind.default_base_url().to_owned() };
         let model = profile.model;
@@ -339,6 +349,7 @@ impl SettingsApp {
             self.agent_actions.clear();
             self.agent_rejected.clear();
             self.pending_approval = None;
+            self.scroll_to_approval = false;
             let approval_tx = if self.confirm_actions {
                 let (approval_tx, approval_rx) = mpsc::channel();
                 self.approval_rx = Some(approval_rx);
@@ -400,6 +411,7 @@ impl SettingsApp {
                     self.real_input_enabled = false;
                     self.approval_rx = None;
                     self.pending_approval = None;
+                    self.scroll_to_approval = false;
                     match result {
                         Ok(run) => {
                             self.agent_actions = run.executed;
@@ -425,6 +437,7 @@ impl SettingsApp {
             if let Some(receiver) = &self.approval_rx {
                 if let Ok(pending) = receiver.try_recv() {
                     self.pending_approval = Some(pending);
+                    self.scroll_to_approval = true;
                 }
             }
         }
@@ -437,6 +450,7 @@ impl SettingsApp {
                 self.real_input_enabled = false;
                 self.approval_rx = None;
                 self.pending_approval = None;
+                self.scroll_to_approval = false;
                 self.agent_status = "Task worker stopped unexpectedly.".into();
             }
         }
@@ -679,15 +693,18 @@ impl eframe::App for SettingsApp {
 
 impl SettingsApp {
     fn draw_task_tab(&mut self, ui: &mut egui::Ui, actions: &mut UiActions) {
+        let waiting_approval = self.pending_approval.is_some();
+        let headline = if waiting_approval {
+            ("Waiting for your approval", WARN)
+        } else if self.agent_running {
+            ("Working on your task", ACCENT)
+        } else {
+            ("Ready when you are", OK)
+        };
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                if self.agent_running {
-                    ui.label(RichText::new("●").size(11.0).color(ACCENT));
-                    ui.label(RichText::new("Working on your task").size(16.0).strong().color(INK));
-                } else {
-                    ui.label(RichText::new("●").size(11.0).color(OK));
-                    ui.label(RichText::new("Ready when you are").size(16.0).strong().color(INK));
-                }
+                ui.label(RichText::new("●").size(11.0).color(headline.1));
+                ui.label(RichText::new(headline.0).size(16.0).strong().color(INK));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let stop_clicked = self.agent_running
                         && ui.add(egui::Button::new(RichText::new("Stop task").color(WARN)).rounding(egui::Rounding::same(9.0))).clicked();
@@ -714,42 +731,130 @@ impl SettingsApp {
             ui.add(
                 egui::TextEdit::multiline(&mut self.prompt)
                     .hint_text("For example: Find the document window and tell me its title")
-                    .desired_rows(4)
+                    .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
+            ui.add_space(10.0);
+            ui.add_enabled_ui(!self.agent_running, |ui| {
+                let control_label = if self.real_input_enabled {
+                    RichText::new("Allow SkyBive to control mouse & keyboard for this task").strong().color(OK)
+                } else {
+                    RichText::new("Allow SkyBive to control mouse & keyboard for this task (required to run)").strong().color(WARN)
+                };
+                ui.checkbox(&mut self.real_input_enabled, control_label);
+                ui.checkbox(&mut self.confirm_actions, "Ask me to approve every action before it runs");
+            });
+            ui.label(RichText::new("Mouse/keyboard control is off by default and resets when the task ends.").size(11.0).color(MUTED));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let run_button = if self.agent_running {
                     egui::Button::new(RichText::new("Working…").strong())
                         .rounding(egui::Rounding::same(10.0))
-                        .min_size(Vec2::new(168.0, 36.0))
+                        .min_size(Vec2::new(150.0, 36.0))
                 } else {
-                    egui::Button::new(RichText::new("Observe and plan").strong().color(Color32::WHITE))
+                    egui::Button::new(RichText::new("Start task").strong().color(Color32::WHITE))
                         .fill(ACCENT)
                         .stroke(egui::Stroke::NONE)
                         .rounding(egui::Rounding::same(10.0))
-                        .min_size(Vec2::new(168.0, 36.0))
+                        .min_size(Vec2::new(150.0, 36.0))
                 };
                 if ui.add_enabled(!self.agent_running, run_button).clicked() {
                     actions.run_agent = true;
                 }
                 ui.checkbox(&mut self.overlay_enabled, "Floating Bloom overlay");
-                ui.label(RichText::new("transparent · always on top").size(11.0).color(MUTED));
             });
+            ui.add_space(8.0);
+            let needs_attention = status_needs_attention(&self.agent_status);
+            let active = self.agent_running || waiting_approval;
+            let (fill, border, text_color, dot) = if needs_attention {
+                (WARN_BG, Color32::from_rgb(242, 214, 158), WARN, WARN)
+            } else if active {
+                (ACCENT_SOFT, Color32::from_rgb(183, 220, 246), INK, ACCENT)
+            } else {
+                (CARD_SOFT, BORDER, INK, OK)
+            };
+            egui::Frame::default()
+                .fill(fill)
+                .stroke(egui::Stroke::new(1.0_f32, border))
+                .rounding(egui::Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("●").size(10.0).color(dot));
+                        ui.label(RichText::new(&self.agent_status).size(12.5).color(text_color));
+                        if self.agent_running {
+                            ui.spinner();
+                        }
+                    });
+                });
+        });
+
+        if let Some(pending) = &self.pending_approval {
+            ui.add_space(12.0);
+            let should_scroll = self.scroll_to_approval;
+            let response = egui::Frame::default()
+                .fill(WARN_BG)
+                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(242, 214, 158)))
+                .rounding(egui::Rounding::same(14.0))
+                .inner_margin(egui::Margin::same(16.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Approve this action?").size(15.0).strong().color(Color32::from_rgb(120, 73, 10)));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(action_summary(&pending.action)).size(13.0).color(Color32::from_rgb(80, 56, 20)));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Approve").strong().color(Color32::WHITE)).fill(ACCENT).stroke(egui::Stroke::NONE).rounding(egui::Rounding::same(9.0)).min_size(Vec2::new(92.0, 32.0))).clicked() {
+                            actions.approve = true;
+                        }
+                        if ui.add(egui::Button::new("Deny").rounding(egui::Rounding::same(9.0)).min_size(Vec2::new(92.0, 32.0))).clicked() {
+                            actions.deny = true;
+                        }
+                    });
+                });
+            if should_scroll {
+                response.response.scroll_to_me(Some(egui::Align::Center));
+            }
+            if self.scroll_to_approval {
+                self.scroll_to_approval = false;
+            }
+        }
+
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.label(RichText::new("Activity").size(15.0).strong().color(INK));
+            ui.add_space(4.0);
+            if self.agent_text.is_empty() && self.agent_actions.is_empty() && self.agent_rejected.is_empty() {
+                ui.label(RichText::new("Planner replies and executed actions will appear here.").size(12.0).color(MUTED));
+            }
+            if !self.agent_text.is_empty() {
+                egui::Frame::default()
+                    .fill(CARD_SOFT)
+                    .rounding(egui::Rounding::same(10.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(&self.agent_text).size(12.5).color(INK));
+                    });
+            }
+            if !self.agent_actions.is_empty() || !self.agent_rejected.is_empty() {
+                if !self.agent_text.is_empty() {
+                    ui.add_space(8.0);
+                }
+                for action in &self.agent_actions {
+                    ui.label(RichText::new(format!("● Executed: {}", action_summary(action))).size(12.0).color(OK));
+                }
+                for action in &self.agent_rejected {
+                    ui.label(RichText::new(format!("× Denied: {}", action_summary(action))).size(12.0).color(WARN));
+                }
+            }
         });
 
         ui.add_space(12.0);
         card(ui, |ui| {
-            ui.label(RichText::new("Permissions & voice").size(15.0).strong().color(INK));
+            ui.label(RichText::new("Voice").size(15.0).strong().color(INK));
             ui.add_space(4.0);
-            ui.add_enabled_ui(!self.agent_running, |ui| {
-                ui.checkbox(&mut self.confirm_actions, "Ask me to approve every action before it runs");
-                ui.checkbox(&mut self.real_input_enabled, "Allow real mouse and keyboard input for the next task");
-            });
-            ui.label(RichText::new("Real input is off by default and resets when the task ends.").size(11.0).color(MUTED));
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
             let recording = self.recording.is_some();
             let can_toggle = !self.agent_running && !self.voice_busy;
             ui.horizontal(|ui| {
@@ -770,62 +875,8 @@ impl SettingsApp {
             ui.label(RichText::new(&self.voice_status).size(11.5).color(MUTED));
         });
 
-        ui.add_space(12.0);
-        card(ui, |ui| {
-            ui.label(RichText::new("Activity").size(15.0).strong().color(INK));
-            ui.add_space(4.0);
-            ui.label(RichText::new(&self.agent_status).size(13.0).color(INK));
-            if !self.agent_text.is_empty() {
-                ui.add_space(8.0);
-                egui::Frame::default()
-                    .fill(CARD_SOFT)
-                    .rounding(egui::Rounding::same(10.0))
-                    .inner_margin(egui::Margin::same(10.0))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(&self.agent_text).size(12.5).color(INK));
-                    });
-            }
-            if !self.agent_actions.is_empty() || !self.agent_rejected.is_empty() {
-                ui.add_space(8.0);
-                for action in &self.agent_actions {
-                    ui.label(RichText::new(format!("● Executed: {}", action_summary(action))).size(12.0).color(OK));
-                }
-                for action in &self.agent_rejected {
-                    ui.label(RichText::new(format!("× Denied: {}", action_summary(action))).size(12.0).color(WARN));
-                }
-            }
-            if self.agent_text.is_empty() && self.agent_actions.is_empty() && self.agent_rejected.is_empty() {
-                ui.label(RichText::new("Planner replies and executed actions will appear here.").size(12.0).color(MUTED));
-            }
-        });
-
-        if let Some(pending) = &self.pending_approval {
-            ui.add_space(12.0);
-            egui::Frame::default()
-                .fill(WARN_BG)
-                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(242, 214, 158)))
-                .rounding(egui::Rounding::same(14.0))
-                .inner_margin(egui::Margin::same(16.0))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Approve this action?").size(15.0).strong().color(Color32::from_rgb(120, 73, 10)));
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(action_summary(&pending.action)).size(13.0).color(Color32::from_rgb(80, 56, 20)));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Approve").strong().color(Color32::WHITE)).fill(ACCENT).stroke(egui::Stroke::NONE).rounding(egui::Rounding::same(9.0)).min_size(Vec2::new(92.0, 32.0))).clicked() {
-                            actions.approve = true;
-                        }
-                        if ui.add(egui::Button::new("Deny").rounding(egui::Rounding::same(9.0)).min_size(Vec2::new(92.0, 32.0))).clicked() {
-                            actions.deny = true;
-                        }
-                    });
-                });
-        }
-
         ui.add_space(10.0);
-        ui.label(RichText::new("Safety: screen frames and requested screenshot crops are sent to your selected planner. Real input is opt-in for each task and resets when it ends. With per-action approval on, every proposed action waits for your Approve or Deny before it runs. Stop prevents later actions but cannot undo input already sent. Avoid sensitive screens.").size(11.0).color(MUTED));
+        ui.label(RichText::new("Safety: screen frames and requested screenshot crops are sent to your selected planner. Mouse/keyboard control is opt-in for each task and resets when it ends. With per-action approval on, every proposed action waits for your Approve or Deny before it runs. Stop prevents later actions but cannot undo input already sent. Avoid sensitive screens.").size(11.0).color(MUTED));
     }
 
     fn draw_settings_tab(&mut self, ui: &mut egui::Ui, actions: &mut UiActions) {
@@ -990,6 +1041,12 @@ impl SettingsApp {
         ui.add_space(8.0);
         ui.label(RichText::new("Settings are stored per user in %APPDATA%\\SkyBive\\settings.toml. Provider response bodies and API keys are never logged.").size(11.0).color(MUTED));
     }
+}
+
+fn status_needs_attention(status: &str) -> bool {
+    ["Enter a task", "Nothing ran", "No Planner", "The Planner", "Task failed", "Task worker"]
+        .into_iter()
+        .any(|prefix| status.starts_with(prefix))
 }
 
 fn role_index(role: ModelRole) -> usize {

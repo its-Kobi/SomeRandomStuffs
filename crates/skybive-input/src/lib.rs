@@ -170,7 +170,7 @@ impl ActionExecutor for WindowsInput {
             FocusWindow { title } => Self::focus_window(&title),
             Wait { ms } => { tokio::time::sleep(std::time::Duration::from_millis(ms)).await; Ok(()) }
             Done { .. } => Ok(()),
-            OpenApp { .. } | FocusWindow { .. } | ScreenshotCrop { .. } | AskUser { .. } => Err(anyhow::anyhow!("This action is not supported by the Windows input backend yet")),
+            OpenApp { .. } | ScreenshotCrop { .. } | AskUser { .. } => Err(anyhow::anyhow!("This action is not supported by the Windows input backend yet")),
         }
     }
 }

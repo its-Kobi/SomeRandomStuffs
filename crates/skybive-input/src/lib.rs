@@ -130,7 +130,7 @@ impl WindowsInput {
         if length == 0 || length >= directory.len() {
             return Err(anyhow::anyhow!("Could not determine the Windows system directory"));
         }
-        let executable_path = format!("{}\{executable}", String::from_utf16_lossy(&directory[..length]));
+        let executable_path = format!(r"{}\{executable}", String::from_utf16_lossy(&directory[..length]));
         let path_wide: Vec<u16> = executable_path.encode_utf16().chain(std::iter::once(0)).collect();
         let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
         let result = unsafe { shell_execute_w_native(std::ptr::null_mut(), operation.as_ptr(), path_wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };

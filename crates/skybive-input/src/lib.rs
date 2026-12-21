@@ -117,6 +117,17 @@ impl WindowsInput {
         Self::send(&inputs)
     }
 
+    fn focus_window(title: &str) -> Result<()> {
+        let wide_title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let window = unsafe { find_window_w_native(std::ptr::null(), wide_title.as_ptr()) };
+        if window.is_null() { return Err(anyhow::anyhow!("No visible window has that exact title")); }
+        unsafe { show_window_native(window, SW_RESTORE); }
+        if unsafe { set_foreground_window_native(window) } == 0 {
+            return Err(anyhow::anyhow!("Windows denied foreground focus for that window"));
+        }
+        Ok(())
+    }
+
     fn text(text: &str) -> Result<()> {
         let units: Vec<u16> = text.encode_utf16().collect();
         if units.len() > 16_000 { return Err(anyhow::anyhow!("Text input exceeds safe limit")); }
@@ -156,6 +167,7 @@ impl ActionExecutor for WindowsInput {
             }
             TypeText { text } => Self::text(&text),
             Key { combo } => Self::shortcut(&combo),
+            FocusWindow { title } => Self::focus_window(&title),
             Wait { ms } => { tokio::time::sleep(std::time::Duration::from_millis(ms)).await; Ok(()) }
             Done { .. } => Ok(()),
             OpenApp { .. } | FocusWindow { .. } | ScreenshotCrop { .. } | AskUser { .. } => Err(anyhow::anyhow!("This action is not supported by the Windows input backend yet")),
@@ -225,6 +237,8 @@ const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 #[cfg(windows)]
 const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 #[cfg(windows)]
+const SW_RESTORE: i32 = 9;
+#[cfg(windows)]
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 #[cfg(windows)]
 const KEYEVENTF_UNICODE: u32 = 0x0004;
@@ -238,4 +252,10 @@ unsafe extern "system" {
     fn get_system_metrics_native(index: i32) -> i32;
     #[link_name = "SetProcessDpiAwarenessContext"]
     fn set_process_dpi_awareness_context_native(context: *mut std::ffi::c_void) -> i32;
+    #[link_name = "FindWindowW"]
+    fn find_window_w_native(class_name: *const u16, window_name: *const u16) -> *mut std::ffi::c_void;
+    #[link_name = "ShowWindow"]
+    fn show_window_native(window: *mut std::ffi::c_void, command: i32) -> i32;
+    #[link_name = "SetForegroundWindow"]
+    fn set_foreground_window_native(window: *mut std::ffi::c_void) -> i32;
 }

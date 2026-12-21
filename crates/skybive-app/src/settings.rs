@@ -407,9 +407,10 @@ fn action_summary(action: &Action) -> String {
         Action::Scroll { dx, dy } => format!("scrolled ({dx:.0}, {dy:.0})"),
         Action::TypeText { text } => format!("typed {} character(s)", text.chars().count()),
         Action::Key { combo } => format!("pressed {combo}"),
+        Action::FocusWindow { .. } => "focused matching window".into(),
         Action::Wait { ms } => format!("waited {ms} ms"),
         Action::Done { summary } => format!("completed: {summary}"),
-        Action::OpenApp { .. } | Action::FocusWindow { .. } | Action::ScreenshotCrop { .. } | Action::AskUser { .. } => "unsupported action".into(),
+        Action::OpenApp { .. } | Action::ScreenshotCrop { .. } | Action::AskUser { .. } => "unsupported action".into(),
     }
 }
 

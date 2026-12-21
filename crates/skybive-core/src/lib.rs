@@ -680,6 +680,7 @@ pub fn action_tools() -> Vec<ToolDefinition> {
         ("scroll", "Scroll by horizontal and vertical wheel steps, at most ten per action.", json!({"dx":{"type":"number","minimum":-10,"maximum":10},"dy":{"type":"number","minimum":-10,"maximum":10}}), vec!["dx","dy"]),
         ("type_text", "Type ordinary text into the focused non-password field.", json!({"text":{"type":"string"}}), vec!["text"]),
         ("key", "Press a keyboard shortcut such as Ctrl+L.", json!({"combo":{"type":"string"}}), vec!["combo"]),
+        ("focus_window", "Focus a window by its exact visible title.", json!({"title":{"type":"string"}}), vec!["title"]),
         ("wait", "Wait briefly for the interface to settle.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), vec!["ms"]),
         ("done", "Finish the task and report its outcome.", json!({"summary":{"type":"string"}}), vec!["summary"]),
     ];
@@ -888,7 +889,7 @@ mod tests {
     fn exposed_tools_are_limited_to_supported_desktop_actions() {
         let tool_names: Vec<_> = action_tools().into_iter().map(|tool| tool.name).collect();
         let names: Vec<_> = tool_names.iter().map(String::as_str).collect();
-        assert_eq!(names, vec!["move_cursor", "click", "drag", "scroll", "type_text", "key", "wait", "done"]);
+        assert_eq!(names, vec!["move_cursor", "click", "drag", "scroll", "type_text", "key", "focus_window", "wait", "done"]);
     }
 
     #[test]

@@ -689,11 +689,11 @@ impl SettingsApp {
                     ui.label(RichText::new("Ready when you are").size(16.0).strong().color(INK));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.agent_running {
-                        if ui.add(egui::Button::new(RichText::new("Stop task").color(WARN)).rounding(egui::Rounding::same(9.0))).clicked() {
-                            if let Some(cancel) = &self.agent_cancel {
-                                cancel.store(true, Ordering::Relaxed);
-                            }
+                    let stop_clicked = self.agent_running
+                        && ui.add(egui::Button::new(RichText::new("Stop task").color(WARN)).rounding(egui::Rounding::same(9.0))).clicked();
+                    if stop_clicked {
+                        if let Some(cancel) = &self.agent_cancel {
+                            cancel.store(true, Ordering::Relaxed);
                         }
                     }
                 });
@@ -804,7 +804,7 @@ impl SettingsApp {
             ui.add_space(12.0);
             egui::Frame::default()
                 .fill(WARN_BG)
-                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(242, 214, 158)))
+                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(242, 214, 158)))
                 .rounding(egui::Rounding::same(14.0))
                 .inner_margin(egui::Margin::same(16.0))
                 .show(ui, |ui| {
@@ -836,7 +836,7 @@ impl SettingsApp {
             ui.add_space(10.0);
             egui::Frame::default()
                 .fill(WARN_BG)
-                .stroke(egui::Stroke::new(1.0, Color32::from_rgb(242, 214, 158)))
+                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(242, 214, 158)))
                 .rounding(egui::Rounding::same(12.0))
                 .inner_margin(egui::Margin::symmetric(14.0, 10.0))
                 .show(ui, |ui| {
@@ -856,7 +856,7 @@ impl SettingsApp {
                     .color(if selected { ACCENT_DEEP } else { INK });
                 let button = egui::Button::new(text)
                     .fill(if selected { ACCENT_SOFT } else { CARD })
-                    .stroke(egui::Stroke::new(1.0, if selected { ACCENT } else { BORDER }))
+                    .stroke(egui::Stroke::new(1.0_f32, if selected { ACCENT } else { BORDER }))
                     .rounding(egui::Rounding::same(10.0))
                     .min_size(Vec2::new(126.0, 36.0));
                 if ui.add(button).clicked() && !selected {
@@ -1010,28 +1010,28 @@ fn apply_style(context: &egui::Context) {
     style.visuals.faint_bg_color = Color32::from_rgb(246, 250, 254);
     style.visuals.override_text_color = Some(INK);
     style.visuals.selection.bg_fill = ACCENT;
-    style.visuals.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
-    style.visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, INK);
-    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
+    style.visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(235, 243, 250);
     style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(235, 243, 250);
-    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER);
-    style.visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
+    style.visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
     style.visuals.widgets.inactive.rounding = egui::Rounding::same(9.0);
     style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(224, 239, 251);
     style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(224, 239, 251);
-    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    style.visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, INK);
     style.visuals.widgets.hovered.rounding = egui::Rounding::same(9.0);
     style.visuals.widgets.active.bg_fill = Color32::from_rgb(206, 231, 249);
     style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(206, 231, 249);
-    style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    style.visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, INK);
     style.visuals.widgets.active.rounding = egui::Rounding::same(9.0);
     style.visuals.widgets.open.bg_fill = Color32::from_rgb(224, 239, 251);
     style.visuals.widgets.open.weak_bg_fill = Color32::from_rgb(224, 239, 251);
-    style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, ACCENT);
-    style.visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, INK);
+    style.visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, INK);
     style.visuals.widgets.open.rounding = egui::Rounding::same(9.0);
     style.spacing.item_spacing = Vec2::new(8.0, 8.0);
     style.spacing.button_padding = Vec2::new(14.0, 7.0);
@@ -1045,7 +1045,7 @@ fn draw_header(context: &egui::Context, app: &SettingsApp, actions: &mut UiActio
             egui::Frame::default()
                 .fill(CARD)
                 .inner_margin(egui::Margin::symmetric(20.0, 12.0))
-                .stroke(egui::Stroke::new(1.0, BORDER)),
+                .stroke(egui::Stroke::new(1.0_f32, BORDER)),
         )
         .show(context, |ui| {
             let time = context.input(|input| input.time);
@@ -1077,7 +1077,7 @@ fn draw_header(context: &egui::Context, app: &SettingsApp, actions: &mut UiActio
                 let task_text = RichText::new("Assistant").size(13.5).strong().color(if app.show_agent { Color32::WHITE } else { INK });
                 let task_button = egui::Button::new(task_text)
                     .fill(if app.show_agent { ACCENT } else { CARD_SOFT })
-                    .stroke(if app.show_agent { egui::Stroke::NONE } else { egui::Stroke::new(1.0, BORDER) })
+                    .stroke(if app.show_agent { egui::Stroke::NONE } else { egui::Stroke::new(1.0_f32, BORDER) })
                     .rounding(egui::Rounding::same(10.0))
                     .min_size(Vec2::new(132.0, 34.0));
                 if ui.add(task_button).clicked() && !app.show_agent {
@@ -1086,7 +1086,7 @@ fn draw_header(context: &egui::Context, app: &SettingsApp, actions: &mut UiActio
                 let providers_text = RichText::new("Provider settings").size(13.5).strong().color(if app.show_agent { INK } else { Color32::WHITE });
                 let providers_button = egui::Button::new(providers_text)
                     .fill(if app.show_agent { CARD_SOFT } else { ACCENT })
-                    .stroke(if app.show_agent { egui::Stroke::new(1.0, BORDER) } else { egui::Stroke::NONE })
+                    .stroke(if app.show_agent { egui::Stroke::new(1.0_f32, BORDER) } else { egui::Stroke::NONE })
                     .rounding(egui::Rounding::same(10.0))
                     .min_size(Vec2::new(152.0, 34.0));
                 if ui.add(providers_button).clicked() && app.show_agent {
@@ -1102,7 +1102,7 @@ fn draw_header(context: &egui::Context, app: &SettingsApp, actions: &mut UiActio
 fn card<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::default()
         .fill(CARD)
-        .stroke(egui::Stroke::new(1.0, BORDER))
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
         .rounding(egui::Rounding::same(14.0))
         .inner_margin(egui::Margin::same(16.0))
         .show(ui, |ui| {

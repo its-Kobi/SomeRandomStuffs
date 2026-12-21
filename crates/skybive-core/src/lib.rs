@@ -879,6 +879,12 @@ mod tests {
     }
 
     #[test]
+    fn scroll_actions_are_bounded_before_native_input() {
+        assert!(Action::Scroll { dx: 10.0, dy: -10.0 }.validate().is_ok());
+        assert!(Action::Scroll { dx: 10.1, dy: 0.0 }.validate().is_err());
+    }
+
+    #[test]
     fn exposed_tools_are_limited_to_supported_desktop_actions() {
         let tool_names: Vec<_> = action_tools().into_iter().map(|tool| tool.name).collect();
         let names: Vec<_> = tool_names.iter().map(String::as_str).collect();

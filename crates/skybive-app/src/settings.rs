@@ -159,7 +159,7 @@ impl SettingsApp {
             }
         };
         let kind = profile.provider;
-        let url = if kind == ProviderKind::Custom { self.custom_url.trim().to_owned() } else { kind.default_base_url().to_owned() };
+        let url = if kind == ProviderKind::Custom { profile.base_url.trim().to_owned() } else { kind.default_base_url().to_owned() };
         let model = profile.model;
         #[cfg(windows)]
         {

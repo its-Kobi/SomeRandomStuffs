@@ -8,7 +8,7 @@
 
 ## Partial
 - Capture currently observes only the primary display. `StubInput` records but does not execute actions. Screenshot crop, real Windows input, user-confirmation handling, coordinate mapping, and UI Automation remain unimplemented.
-- A separate transparent, always-on-top, mouse-pass-through Bloom/status viewport has been added; its behavior remains pending Windows CI and hands-on desktop verification. The custom cursor has not yet been linked to model targets. Voice, interruption hotkey, action-history persistence, and safety confirmations are pending.
+- The separate transparent, always-on-top, mouse-pass-through Bloom/status viewport passes Windows CI in run [50820701649](https://github.com/its-Kobi/SomeRandomStuffs/actions/runs/50820701649). Hands-on desktop behavior is untested, and the custom cursor is not yet linked to model targets. Voice, interruption hotkey, action-history persistence, and safety confirmations are pending.
 - Settings UI is functional for provider/model/key selection; credential behavior has not been exercised interactively on a Windows desktop.
 
 ## Next

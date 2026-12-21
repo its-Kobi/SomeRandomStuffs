@@ -22,6 +22,7 @@ pub struct SettingsApp {
     test_rx: Option<Receiver<Result<(), String>>>,
     testing: bool,
     show_agent: bool,
+    overlay_enabled: bool,
     prompt: String,
     agent_status: String,
     agent_text: String,
@@ -53,6 +54,7 @@ impl SettingsApp {
             test_rx: None,
             testing: false,
             show_agent: true,
+            overlay_enabled: true,
             prompt: String::new(),
             agent_status: "Ready. Enter a desktop task to inspect the screen.".into(),
             agent_text: String::new(),
@@ -303,6 +305,7 @@ impl eframe::App for SettingsApp {
                     if ui.add_enabled(!self.agent_running, egui::Button::new(if self.agent_running { "Working…" } else { "Observe and plan" }).min_size(Vec2::new(150.0, 34.0))).clicked() {
                         run_agent_requested = true;
                     }
+                    ui.checkbox(&mut self.overlay_enabled, "Floating Bloom");
                     ui.label(RichText::new("Windows capture · simulated input only").small().color(Color32::from_rgb(92, 126, 151)));
                 });
                 ui.add_space(8.0);
@@ -372,12 +375,52 @@ impl eframe::App for SettingsApp {
                 ui.label(RichText::new("Secrets are kept in your OS credential store. Provider response bodies and keys are never logged.").small().color(Color32::from_rgb(103, 125, 142)));
             }
         });
+        if self.overlay_enabled {
+            show_bloom_overlay(context, self.agent_running);
+        }
         if remove_key_requested { self.remove_key(); }
         else if save_key_requested { self.save_key(); }
         if save_settings_requested { self.persist(); }
         if test_requested { self.begin_test(); }
         if run_agent_requested { self.begin_agent(); }
     }
+}
+
+fn show_bloom_overlay(context: &egui::Context, acting: bool) {
+    let id = egui::ViewportId::from_hash_of("skybive_bloom_overlay");
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("SkyBive Bloom")
+        .with_inner_size([164.0, 194.0])
+        .with_position([878.0, 18.0])
+        .with_always_on_top()
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_mouse_passthrough(true)
+        .with_resizable(false)
+        .with_taskbar(false)
+        .with_active(false);
+    context.show_viewport_immediate(id, viewport, |overlay_context, _class| {
+        overlay_context.request_repaint_after(std::time::Duration::from_millis(33));
+        let time = overlay_context.input(|input| input.time);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default().fill(Color32::TRANSPARENT))
+            .show(overlay_context, |ui| {
+                ui.vertical_centered(|ui| {
+                    draw_bloom(ui, time);
+                    ui.label(RichText::new("SkyBive").strong().color(Color32::from_rgb(20, 54, 86)));
+                    egui::Frame::default()
+                        .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 226))
+                        .rounding(egui::Rounding::same(16.0))
+                        .inner_margin(egui::Margin::symmetric(12.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("●").color(if acting { Color32::from_rgb(23, 172, 215) } else { Color32::from_rgb(112, 188, 222) }));
+                                ui.label(RichText::new(if acting { "Working" } else { "Ready" }).color(Color32::from_rgb(35, 69, 98)));
+                            });
+                        });
+                });
+            });
+    });
 }
 
 fn draw_bloom(ui: &mut egui::Ui, time: f64) {

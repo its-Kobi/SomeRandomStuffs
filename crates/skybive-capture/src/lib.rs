@@ -57,7 +57,7 @@ impl Frame {
 }
 
 /// A capture backend is deliberately synchronous and small; polling can be moved to a worker.
-pub trait CaptureBackend: Send {
+pub trait CaptureBackend {
     fn capture(&mut self) -> Result<Frame>;
 }
 
@@ -120,12 +120,23 @@ pub struct CapturePump {
 }
 
 impl CapturePump {
-    pub fn spawn<C: CaptureBackend + 'static>(mut backend: C, interval: Duration) -> Self {
+    pub fn spawn<F, C>(factory: F, interval: Duration) -> Self
+    where
+        F: FnOnce() -> Result<C> + Send + 'static,
+        C: CaptureBackend + 'static,
+    {
         let (sender, receiver) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let interval = interval.max(Duration::from_millis(25));
         let worker = thread::spawn(move || {
+            let mut backend = match factory() {
+                Ok(backend) => backend,
+                Err(error) => {
+                    let _ = sender.try_send(Err(error.to_string()));
+                    return;
+                }
+            };
             let mut differ = FrameDiffer::default();
             let mut pending: Option<Frame> = None;
             while !worker_stop.load(Ordering::Relaxed) {
@@ -269,8 +280,10 @@ mod tests {
 
     #[test]
     fn capture_pump_keeps_a_latest_changed_frame_without_a_display() {
-        let backend = CounterCapture(std::sync::atomic::AtomicUsize::new(1));
-        let mut pump = CapturePump::spawn(backend, std::time::Duration::from_millis(25));
+        let mut pump = CapturePump::spawn(
+            || Ok(CounterCapture(std::sync::atomic::AtomicUsize::new(1))),
+            std::time::Duration::from_millis(25),
+        );
         let first = pump.capture().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(65));
         let later = pump.capture().unwrap();

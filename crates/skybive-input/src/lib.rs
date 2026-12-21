@@ -223,5 +223,6 @@ const KEYEVENTF_UNICODE: u32 = 0x0004;
 unsafe extern "system" {
     #[link_name = "SendInput"]
     fn send_input_native(count: u32, inputs: *const NativeInput, size: i32) -> u32;
+    #[link_name = "GetSystemMetrics"]
     fn get_system_metrics_native(index: i32) -> i32;
 }

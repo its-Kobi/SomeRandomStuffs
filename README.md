@@ -18,7 +18,7 @@ Build all workspace crates with `cargo build --release`; run static checks with 
 
 ## Provider setup
 
-In the app's **Provider settings**, choose a provider for each model role, provide the model and API key, then use **Test connection**. Provider, model and base-URL changes save automatically to `settings.toml` after a short pause (and are flushed on tab/role switches, before tests, and on exit), and a new API key is saved to the OS vault when you leave the key field, press Enter, or click **Save key**. API keys are written only to the operating system credential vault (via `keyring`); settings on disk contain provider/model metadata only. The current connection probe uses each provider's low-cost models endpoint (or a minimal authenticated model request where model listing is not supported).
+In the app's **Provider settings**, choose a provider for each model role, provide the model and API key, then use **Test connection**. Provider, model and base-URL changes save automatically to `settings.toml` after a short pause (and are flushed on tab/role switches, before tests, and on exit), and a new API key is saved to the OS vault when you leave the key field, press Enter, or click **Save key**. API keys are written only to the Windows Credential Manager (via `keyring` with the `windows-native` backend); settings on disk contain provider/model metadata only. **Test connection** checks the key read back from the vault, so a successful test means the key is persisted. The current connection probe uses each provider's low-cost models endpoint (or a minimal authenticated model request where model listing is not supported).
 
 Roles:
 

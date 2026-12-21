@@ -95,7 +95,7 @@ enum VoiceUiMessage {
 
 impl SettingsApp {
     pub fn load() -> Self {
-        let (config, load_error) = match read_config() {
+        let (config, config_error) = match read_config() {
             Ok(config) => (config, None),
             Err(error) => (
                 AppConfig::default(),
@@ -103,13 +103,32 @@ impl SettingsApp {
             ),
         };
         let active_role = ModelRole::Planner;
+        let mut keys: [String; 4] = Default::default();
+        let mut vault_error = None;
+        for role in ModelRole::ALL {
+            match get_key(role) {
+                Ok(key) => keys[role_index(role)] = key,
+                Err(error) => {
+                    if vault_error.is_none() {
+                        vault_error = Some(format!(
+                            "Could not read the OS credential vault ({error}). API keys cannot be loaded or saved until this is fixed."
+                        ));
+                    }
+                }
+            }
+        }
         let saved_roles = [
-            !get_key(ModelRole::Planner).unwrap_or_default().is_empty(),
-            !get_key(ModelRole::Vision).unwrap_or_default().is_empty(),
-            !get_key(ModelRole::SpeechToText).unwrap_or_default().is_empty(),
-            !get_key(ModelRole::TextToSpeech).unwrap_or_default().is_empty(),
+            !keys[0].is_empty(),
+            !keys[1].is_empty(),
+            !keys[2].is_empty(),
+            !keys[3].is_empty(),
         ];
-        let key = get_key(active_role).unwrap_or_default();
+        let key = keys[role_index(active_role)].clone();
+        let load_error = match (config_error, vault_error) {
+            (Some(config_error), Some(vault_error)) => Some(format!("{config_error}\n{vault_error}")),
+            (Some(error), None) | (None, Some(error)) => Some(error),
+            (None, None) => None,
+        };
         let custom_url = config.profile(active_role).base_url.clone();
         Self {
             config,
@@ -194,10 +213,19 @@ impl SettingsApp {
         if role == self.active_role {
             return;
         }
-        self.commit_key_silent();
+        if !self.commit_key_silent() {
+            // Keep the role open so a key that failed to save is not discarded.
+            return;
+        }
         self.flush_now();
         self.active_role = role;
-        let key = get_key(role).unwrap_or_default();
+        let key = match get_key(role) {
+            Ok(key) => key,
+            Err(error) => {
+                self.status = format!("Could not read the {} API key from the OS vault: {error}", role.label());
+                String::new()
+            }
+        };
         self.api_key_input = key.clone();
         self.saved_key_value = key;
         self.custom_url = self.config.profile(role).base_url.clone();
@@ -205,39 +233,58 @@ impl SettingsApp {
         self.testing = false;
     }
 
-    /// Save a changed API key automatically when the field loses focus, a role/tab switches, or the app closes.
-    fn commit_key_silent(&mut self) -> bool {
+    /// Write the active role's changed API key to the vault.
+    /// `Ok(true)` means a new value was stored, `Ok(false)` means nothing needed saving.
+    fn persist_active_key(&mut self) -> Result<bool, String> {
         let trimmed = self.api_key_input.trim().to_owned();
         if trimmed.is_empty() || trimmed == self.saved_key_value.trim() {
-            return false;
+            return Ok(false);
         }
         match set_key(self.active_role, &trimmed) {
             Ok(()) => {
                 self.saved_key_value = trimmed;
                 self.saved_roles[role_index(self.active_role)] = true;
-                self.status = "API key saved to the operating system credential vault.".into();
+                Ok(true)
+            }
+            Err(error) => Err(format!(
+                "Could not save the {} API key to the OS vault: {error}",
+                self.active_role.label()
+            )),
+        }
+    }
+
+    /// Save a changed API key automatically when the field loses focus, a role/tab switches, or the app closes.
+    fn commit_key_silent(&mut self) -> bool {
+        match self.persist_active_key() {
+            Ok(saved) => {
+                if saved {
+                    self.status = format!(
+                        "{} API key saved to the OS credential vault.",
+                        self.active_role.label()
+                    );
+                }
                 true
             }
-            Err(_) => {
-                self.status = "Could not access the operating system credential vault.".into();
+            Err(error) => {
+                self.status = error;
                 false
             }
         }
     }
 
     fn save_key(&mut self) {
-        let trimmed = self.api_key_input.trim().to_owned();
-        if trimmed.is_empty() {
+        if self.api_key_input.trim().is_empty() {
             self.status = "Enter a key before saving it.".into();
             return;
         }
-        match set_key(self.active_role, &trimmed) {
-            Ok(()) => {
-                self.saved_key_value = trimmed;
-                self.saved_roles[role_index(self.active_role)] = true;
-                self.status = "API key saved to the operating system credential vault.".into();
+        match self.persist_active_key() {
+            Ok(_) => {
+                self.status = format!(
+                    "{} API key saved to the OS credential vault.",
+                    self.active_role.label()
+                );
             }
-            Err(_) => self.status = "Could not access the operating system credential vault.".into(),
+            Err(error) => self.status = error,
         }
     }
 
@@ -247,20 +294,29 @@ impl SettingsApp {
                 self.api_key_input.clear();
                 self.saved_key_value.clear();
                 self.saved_roles[role_index(self.active_role)] = false;
-                self.status = "Saved API key removed from the operating system vault.".into();
+                self.status = "Saved API key removed from the OS credential vault.".into();
             }
-            Err(_) => self.status = "Could not remove the credential from the operating system vault.".into(),
+            Err(error) => self.status = format!("Could not remove the credential from the OS vault: {error}"),
         }
     }
 
     fn begin_test(&mut self) {
-        self.commit_key_silent();
         self.flush_now();
-        let profile = self.config.profile(self.active_role).clone();
-        let mut key = self.api_key_input.trim().to_owned();
-        if key.is_empty() {
-            key = self.saved_key_value.trim().to_owned();
+        if let Err(error) = self.persist_active_key() {
+            self.status = error;
+            return;
         }
+        let role = self.active_role;
+        let profile = self.config.profile(role).clone();
+        // Test exactly what the vault holds, so a passing test also means the key
+        // was actually persisted and will still be there after a restart.
+        let key = match get_key(role) {
+            Ok(key) => key,
+            Err(error) => {
+                self.status = format!("Could not read the {} API key from the OS vault: {error}", role.label());
+                return;
+            }
+        };
         if key.is_empty() {
             self.status = "Add an API key before testing the connection.".into();
             return;
@@ -301,8 +357,12 @@ impl SettingsApp {
 
     fn begin_agent(&mut self) {
         self.flush_now();
-        if self.active_role == ModelRole::Planner {
-            self.commit_key_silent();
+        let planner_key_edited = self.active_role == ModelRole::Planner
+            && !self.api_key_input.trim().is_empty()
+            && self.api_key_input.trim() != self.saved_key_value.trim();
+        if !self.commit_key_silent() && planner_key_edited {
+            self.agent_status = self.status.clone();
+            return;
         }
         let prompt = self.prompt.trim().to_owned();
         if prompt.is_empty() {
@@ -317,8 +377,12 @@ impl SettingsApp {
         let profile = self.config.planner.clone();
         let key = match get_key(ModelRole::Planner) {
             Ok(key) if !key.is_empty() => key,
-            _ => {
-                self.agent_status = "No Planner API key is saved. Open Provider settings, select the Planner role, paste the key, then try again.".into();
+            Ok(_) => {
+                self.agent_status = "No Planner API key is saved in the OS vault. Open Provider settings, select the Planner role, paste the key, and click Save key.".into();
+                return;
+            }
+            Err(error) => {
+                self.agent_status = format!("Could not read the Planner API key from the OS vault: {error}");
                 return;
             }
         };
@@ -519,14 +583,19 @@ impl SettingsApp {
             }
         };
         self.flush_now();
-        if self.active_role == ModelRole::SpeechToText {
-            self.commit_key_silent();
+        if let Err(error) = self.persist_active_key() {
+            self.voice_status = format!("Voice: {error}");
+            return;
         }
         let profile = self.config.speech_to_text.clone();
         let key = match get_key(ModelRole::SpeechToText) {
             Ok(key) if !key.is_empty() => key,
-            _ => {
+            Ok(_) => {
                 self.voice_status = "Voice: save a Speech to text API key in Provider settings first.".into();
+                return;
+            }
+            Err(error) => {
+                self.voice_status = format!("Voice: could not read the Speech to text key from the OS vault: {error}");
                 return;
             }
         };
@@ -545,14 +614,19 @@ impl SettingsApp {
 
     fn begin_speak(&mut self, text: String) {
         self.flush_now();
-        if self.active_role == ModelRole::TextToSpeech {
-            self.commit_key_silent();
+        if let Err(error) = self.persist_active_key() {
+            self.voice_status = format!("Voice: {error}");
+            return;
         }
         let profile = self.config.text_to_speech.clone();
         let key = match get_key(ModelRole::TextToSpeech) {
             Ok(key) if !key.is_empty() => key,
-            _ => {
+            Ok(_) => {
                 self.voice_status = "Voice: save a Text to speech API key in Provider settings to hear replies.".into();
+                return;
+            }
+            Err(error) => {
+                self.voice_status = format!("Voice: could not read the Text to speech key from the OS vault: {error}");
                 return;
             }
         };
@@ -1044,7 +1118,7 @@ impl SettingsApp {
 }
 
 fn status_needs_attention(status: &str) -> bool {
-    ["Enter a task", "Nothing ran", "No Planner", "The Planner", "Task failed", "Task worker"]
+    ["Enter a task", "Nothing ran", "No Planner", "The Planner", "Could not", "Task failed", "Task worker"]
         .into_iter()
         .any(|prefix| status.starts_with(prefix))
 }
@@ -1345,5 +1419,37 @@ fn delete_key(role: ModelRole) -> anyhow::Result<()> {
     match key_entry(role)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_native_vault_backend_is_active() {
+        let builder = keyring::windows::default_credential_builder();
+        assert!(
+            builder.as_any().is::<keyring::windows::WinCredentialBuilder>(),
+            "keyring must use Windows Credential Manager, not the in-memory mock store"
+        );
+    }
+
+    #[test]
+    fn credential_vault_round_trip() {
+        // Uses a throwaway service/account so real role keys are never touched.
+        let account = format!("selftest-{}", std::process::id());
+        let entry = Entry::new("com.skybive.desktop.selftest", &account).expect("build vault entry");
+        let _ = entry.delete_credential();
+        entry
+            .set_password("skybive-selftest-key")
+            .expect("store key in the OS vault");
+        assert_eq!(
+            entry.get_password().expect("read key back from the OS vault"),
+            "skybive-selftest-key"
+        );
+        entry.delete_credential().expect("remove the test key");
+        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
     }
 }

@@ -8,7 +8,9 @@ license.workspace = true
 anyhow.workspace = true
 dirs = "6"
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
-keyring = "3"
+# The Windows backend must be requested explicitly; without this feature keyring
+# silently falls back to an in-memory mock store and keys vanish on restart.
+keyring = { version = "3", features = ["windows-native"] }
 skybive-core = { path = "../skybive-core" }
 skybive-capture = { path = "../skybive-capture" }
 skybive-input = { path = "../skybive-input" }

@@ -7,6 +7,7 @@ use reqwest::{Client, Method, Response, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -663,6 +664,7 @@ pub struct AgentRun {
     pub executed: Vec<Action>,
     pub final_text: String,
     pub screen_changed: bool,
+    pub cancelled: bool,
 }
 
 pub struct AgentLoop<C, I> {
@@ -672,6 +674,7 @@ pub struct AgentLoop<C, I> {
     last_image: Option<String>,
     max_steps: usize,
     max_image_width: u32,
+    cancellation: Arc<AtomicBool>,
 }
 
 impl<C, I> AgentLoop<C, I>
@@ -680,7 +683,12 @@ where
     I: ActionExecutor,
 {
     pub fn new(capture: C, input: I) -> Self {
-        Self { capture, input, differ: FrameDiffer::default(), last_image: None, max_steps: 6, max_image_width: 896 }
+        Self { capture, input, differ: FrameDiffer::default(), last_image: None, max_steps: 6, max_image_width: 896, cancellation: Arc::new(AtomicBool::new(false)) }
+    }
+
+    pub fn with_cancellation(mut self, cancellation: Arc<AtomicBool>) -> Self {
+        self.cancellation = cancellation;
+        self
     }
 
     pub fn with_limits(mut self, max_steps: usize, max_image_width: u32) -> Self {
@@ -694,6 +702,10 @@ where
         let mut run = AgentRun::default();
         let mut context = String::new();
         for step in 0..self.max_steps {
+            if self.cancellation.load(Ordering::Relaxed) {
+                run.cancelled = true;
+                break;
+            }
             let frame = self.capture.capture()?;
             let changed = self.differ.changed(&frame);
             run.screen_changed |= changed;
@@ -707,12 +719,23 @@ where
             // The user message is deliberately the final one; provider adapters attach the current frame to it.
             let image_url = if changed || step == 0 { self.last_image.clone() } else { None };
             let request = ProviderRequest { messages, tools: Some(action_tools()), image_url };
-            let reply = provider.stream(request, events.clone()).await?;
+            let cancellation = self.cancellation.clone();
+            let reply = tokio::select! {
+                result = provider.stream(request, events.clone()) => result?,
+                () = wait_until_cancelled(cancellation) => {
+                    run.cancelled = true;
+                    break;
+                }
+            };
             run.steps += 1;
             run.final_text = reply.text.clone();
             let mut step_results = Vec::new();
             let mut is_done = false;
             for call in reply.tool_calls {
+                if self.cancellation.load(Ordering::Relaxed) {
+                    run.cancelled = true;
+                    break;
+                }
                 let action = Action::from_tool_call(&call)?;
                 is_done |= action.is_done();
                 let summary = serde_json::to_string(&action)?;
@@ -721,10 +744,16 @@ where
                 step_results.push(summary);
                 if is_done { break; }
             }
-            if is_done || step_results.is_empty() { break; }
+            if run.cancelled || is_done || step_results.is_empty() { break; }
             context = step_results.join("; ");
         }
         Ok(run)
+    }
+}
+
+async fn wait_until_cancelled(cancellation: Arc<AtomicBool>) {
+    while !cancellation.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(40)).await;
     }
 }
 
@@ -738,7 +767,7 @@ mod tests {
     impl CaptureBackend for FakeCapture {
         fn capture(&mut self) -> Result<skybive_capture::Frame> {
             self.calls += 1;
-            skybive_capture::Frame::new(16, 16, vec![80 + self.calls as u8; 16 * 16 * 4])
+            skybive_capture::Frame::new(16, 16, vec![self.calls as u8 * 60; 16 * 16 * 4])
         }
     }
 
@@ -782,6 +811,32 @@ mod tests {
         assert!(run.screen_changed);
         assert_eq!(actions.lock().unwrap().len(), 2);
         assert!(matches!(rx.try_recv(), Ok(ProviderEvent::TextDelta(_))));
+    }
+
+    struct HangingProvider;
+    #[async_trait]
+    impl Provider for HangingProvider {
+        async fn test_connection(&self) -> Result<()> { Ok(()) }
+        async fn complete(&self, _request: ProviderRequest) -> Result<ProviderReply> { unreachable!() }
+        async fn stream(&self, _request: ProviderRequest, _events: UnboundedSender<ProviderEvent>) -> Result<ProviderReply> {
+            std::future::pending::<Result<ProviderReply>>().await
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_a_pending_provider_stream() {
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let mut agent = AgentLoop::new(FakeCapture { calls: 0 }, MockInput(Arc::new(Mutex::new(Vec::new()))))
+            .with_cancellation(cancellation.clone());
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            cancellation.store(true, Ordering::Relaxed);
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let run = agent.run(&HangingProvider, "Inspect the screen", tx).await.unwrap();
+        cancel_task.await.unwrap();
+        assert!(run.cancelled);
+        assert_eq!(run.steps, 0);
     }
 
     #[test]

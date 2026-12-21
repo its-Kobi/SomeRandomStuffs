@@ -7,7 +7,8 @@
 
 ## Partial
 - Anthropic and Gemini generation adapters, image payloads, tool-call mapping, and SSE text streaming have been added in the same unverified deliverable 3 change.
-- Deliverable 3 code is implemented but is not complete until its Windows CI build, Clippy, and tests pass. Screen capture uses xcap's Windows desktop-capture backend; only the first/primary display is currently observed.
+- The native task panel now has an animated Bloom badge, a prompt box, streamed response text, a visible Stop control, and a status/action list. Deliverable 3 is still unverified; its previous CI attempt failed during Build and the remote log archive was unreadable.
+- Screen capture uses xcap's Windows desktop-capture backend; only the primary display is currently observed.
 - Input execution remains recording-only through `StubInput`; actions do not operate the real computer. Screenshot crop, user-confirmation handling, platform DPI coordinate mapping, and UI Automation remain unimplemented.
 - Settings UI is functional for provider/model/key selection; credential behavior has not been exercised interactively on a Windows desktop.
 

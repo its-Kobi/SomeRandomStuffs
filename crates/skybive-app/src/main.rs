@@ -8,7 +8,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "SkyBive Settings",
+        "SkyBive",
         options,
         Box::new(|_creation_context| Ok(Box::new(settings::SettingsApp::load()))),
     )

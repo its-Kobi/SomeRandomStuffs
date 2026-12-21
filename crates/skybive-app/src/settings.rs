@@ -5,7 +5,9 @@ use skybive_core::{
 };
 use skybive_input::StubInput;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::thread;
 
 const SERVICE: &str = "com.skybive.desktop";
@@ -25,6 +27,7 @@ pub struct SettingsApp {
     agent_text: String,
     agent_rx: Option<Receiver<AgentUiMessage>>,
     agent_running: bool,
+    agent_cancel: Option<Arc<AtomicBool>>,
     agent_actions: Vec<Action>,
 }
 
@@ -55,6 +58,7 @@ impl SettingsApp {
             agent_text: String::new(),
             agent_rx: None,
             agent_running: false,
+            agent_cancel: None,
             agent_actions: Vec::new(),
         }
     }
@@ -149,6 +153,8 @@ impl SettingsApp {
         let model = profile.model;
         #[cfg(windows)]
         {
+            let cancellation = Arc::new(AtomicBool::new(false));
+            self.agent_cancel = Some(cancellation.clone());
             let (tx, rx) = mpsc::channel();
             self.agent_rx = Some(rx);
             self.agent_running = true;
@@ -164,7 +170,7 @@ impl SettingsApp {
                         let capture = skybive_capture::WindowsCapture::primary()
                             .map_err(|_| "Could not initialize Windows screen capture".to_owned())?;
                         let input = StubInput::default();
-                        let mut agent = AgentLoop::new(capture, input.clone());
+                        let mut agent = AgentLoop::new(capture, input.clone()).with_cancellation(cancellation);
                         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
                         let text_tx = tx.clone();
                         let event_task = tokio::spawn(async move {
@@ -199,10 +205,15 @@ impl SettingsApp {
                 AgentUiMessage::Text(text) => self.agent_text.push_str(&text),
                 AgentUiMessage::Finished(result) => {
                     self.agent_running = false;
+                    self.agent_cancel = None;
                     match result {
                         Ok(run) => {
                             self.agent_actions = run.executed;
-                            self.agent_status = format!("Finished after {} planner step(s); input is in safe recording-only mode.", run.steps);
+                            self.agent_status = if run.cancelled {
+                                format!("Stopped after {} planner step(s); recorded actions were not applied.", run.steps)
+                            } else {
+                                format!("Finished after {} planner step(s); input is in safe recording-only mode.", run.steps)
+                            };
                         }
                         Err(error) => self.agent_status = format!("Task failed: {error}"),
                     }
@@ -242,7 +253,9 @@ impl eframe::App for SettingsApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_test();
         self.poll_agent();
-        if self.testing || self.agent_running {
+        if self.show_agent {
+            context.request_repaint_after(std::time::Duration::from_millis(33));
+        } else if self.testing || self.agent_running {
             context.request_repaint_after(std::time::Duration::from_millis(120));
         }
         let mut save_key_requested = false;
@@ -267,6 +280,18 @@ impl eframe::App for SettingsApp {
             ui.separator();
             ui.add_space(8.0);
             if self.show_agent {
+                let time = context.input(|input| input.time);
+                ui.vertical_centered(|ui| draw_bloom(ui, time));
+                egui::Frame::default().fill(Color32::from_white_alpha(210)).rounding(egui::Rounding::same(18.0)).inner_margin(egui::Margin::symmetric(16.0, 8.0)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("●").color(if self.agent_running { Color32::from_rgb(35, 177, 209) } else { Color32::from_rgb(101, 171, 216) }));
+                        ui.label(RichText::new(if self.agent_running { "Thinking" } else { "Ready when you are" }).color(Color32::from_rgb(36, 70, 101)));
+                        if self.agent_running && ui.small_button("Stop").clicked() {
+                            if let Some(cancel) = &self.agent_cancel { cancel.store(true, Ordering::Relaxed); }
+                        }
+                    });
+                });
+                ui.add_space(12.0);
                 ui.label(RichText::new("Describe what you want to do").strong().color(Color32::from_rgb(24, 61, 93)));
                 ui.add(egui::TextEdit::multiline(&mut self.prompt)
                     .hint_text("For example: Find the document window and tell me its title")
@@ -351,6 +376,41 @@ impl eframe::App for SettingsApp {
         if test_requested { self.begin_test(); }
         if run_agent_requested { self.begin_agent(); }
     }
+}
+
+fn draw_bloom(ui: &mut egui::Ui, time: f64) {
+    let pulse = 1.0 + (time * 1.8).sin() as f32 * 0.035;
+    let side = 104.0 * pulse;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+    let center = rect.center();
+    let painter = ui.painter();
+    painter.circle_filled(center, side * 0.46, Color32::from_rgba_unmultiplied(75, 197, 255, 34));
+    painter.circle_filled(center, side * 0.40, Color32::from_rgb(42, 177, 245));
+    let petal_colors = [
+        Color32::from_rgb(205, 250, 255),
+        Color32::from_rgb(160, 237, 255),
+        Color32::from_rgb(119, 217, 255),
+        Color32::from_rgb(177, 240, 255),
+        Color32::from_rgb(212, 251, 255),
+        Color32::from_rgb(146, 228, 255),
+    ];
+    for (index, color) in petal_colors.into_iter().enumerate() {
+        let angle = std::f32::consts::TAU * index as f32 / 6.0 - std::f32::consts::FRAC_PI_2;
+        let radius = side * 0.16;
+        let petal_center = center + Vec2::new(angle.cos(), angle.sin()) * radius;
+        painter.circle_filled(petal_center, side * 0.205, color);
+    }
+    painter.circle_filled(center, side * 0.16, Color32::from_rgb(127, 224, 255));
+    let triangle = vec![
+        center + Vec2::new(-side * 0.055, -side * 0.14),
+        center + Vec2::new(side * 0.16, -side * 0.04),
+        center + Vec2::new(-side * 0.005, side * 0.16),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        triangle,
+        Color32::from_rgb(13, 39, 73),
+        egui::Stroke::new(1.5, Color32::from_rgb(242, 252, 255)),
+    ));
 }
 
 fn config_path() -> anyhow::Result<PathBuf> {

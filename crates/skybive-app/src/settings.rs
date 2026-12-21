@@ -149,7 +149,7 @@ impl eframe::App for SettingsApp {
                 ui.separator();
                 ui.add_space(8.0);
                 ui.label(RichText::new("MODEL ROLE").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
-                egui::ComboBox::from_id_source("role_select")
+                egui::ComboBox::from_id_salt("role_select")
                     .selected_text(self.active_role.label())
                     .show_ui(ui, |ui| {
                         for role in ModelRole::ALL {
@@ -163,7 +163,7 @@ impl eframe::App for SettingsApp {
                 ui.add_space(12.0);
                 let profile = self.config.profile_mut(self.active_role);
                 ui.label(RichText::new("PROVIDER").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
-                egui::ComboBox::from_id_source("provider_select")
+                egui::ComboBox::from_id_salt("provider_select")
                     .selected_text(profile.provider.label())
                     .show_ui(ui, |ui| {
                         for provider in ProviderKind::ALL {

@@ -167,8 +167,9 @@ impl SettingsApp {
                     .and_then(|runtime| runtime.block_on(async move {
                         let provider = HttpProvider::new(kind, url, model, key)
                             .map_err(|_| "Check your provider, model, and saved key".to_owned())?;
-                        let capture = skybive_capture::WindowsCapture::primary()
+                        let backend = skybive_capture::WindowsCapture::primary()
                             .map_err(|_| "Could not initialize Windows screen capture".to_owned())?;
+                        let capture = skybive_capture::CapturePump::spawn(backend, std::time::Duration::from_millis(100));
                         let input = StubInput::default();
                         let mut agent = AgentLoop::new(capture, input.clone()).with_cancellation(cancellation);
                         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();

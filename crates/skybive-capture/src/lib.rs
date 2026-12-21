@@ -3,6 +3,10 @@
 use anyhow::{anyhow, Result};
 use image::{imageops::FilterType, DynamicImage, ImageBuffer, Rgba};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 /// Owned RGBA screenshot; pixels are row-major and sized `width * height * 4`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +110,80 @@ impl FrameDiffer {
     }
 }
 
+/// Continuous low-frequency capture pump. It keeps a single latest changed frame in memory,
+/// coalescing intermediate updates so a slow model never builds an unbounded frame queue.
+pub struct CapturePump {
+    receiver: mpsc::Receiver<std::result::Result<Frame, String>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    last_frame: Option<Frame>,
+}
+
+impl CapturePump {
+    pub fn spawn<C: CaptureBackend + 'static>(mut backend: C, interval: Duration) -> Self {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let interval = interval.max(Duration::from_millis(25));
+        let worker = thread::spawn(move || {
+            let mut differ = FrameDiffer::default();
+            let mut pending: Option<Frame> = None;
+            while !worker_stop.load(Ordering::Relaxed) {
+                match backend.capture() {
+                    Ok(frame) => {
+                        if differ.changed(&frame) { pending = Some(frame); }
+                    }
+                    Err(error) => {
+                        let _ = sender.try_send(Err(error.to_string()));
+                        break;
+                    }
+                }
+                if let Some(frame) = pending.take() {
+                    match sender.try_send(Ok(frame)) {
+                        Ok(()) => {}
+                        Err(mpsc::TrySendError::Full(Ok(frame))) => pending = Some(frame),
+                        Err(mpsc::TrySendError::Disconnected(_)) => break,
+                        Err(mpsc::TrySendError::Full(Err(_))) => unreachable!("capture pump only enqueues frames here"),
+                    }
+                }
+                thread::sleep(interval);
+            }
+        });
+        Self { receiver, stop, worker: Some(worker), last_frame: None }
+    }
+}
+
+impl CaptureBackend for CapturePump {
+    fn capture(&mut self) -> Result<Frame> {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(Ok(frame)) => self.last_frame = Some(frame),
+                Ok(Err(error)) => return Err(anyhow!("Capture worker stopped: {error}")),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) if self.last_frame.is_none() => return Err(anyhow!("Capture worker stopped before its first frame")),
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        if let Some(frame) = &self.last_frame { return Ok(frame.clone()); }
+        match self.receiver.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(frame)) => {
+                self.last_frame = Some(frame.clone());
+                Ok(frame)
+            }
+            Ok(Err(error)) => Err(anyhow!("Capture worker stopped: {error}")),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(anyhow!("Timed out waiting for the first captured frame")),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(anyhow!("Capture worker stopped before its first frame")),
+        }
+    }
+}
+
+impl Drop for CapturePump {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
+
 fn sample_rgb(frame: &Frame, stride: usize) -> Vec<[u8; 3]> {
     let step = stride * 4;
     let row_bytes = frame.width as usize * 4;
@@ -178,6 +256,25 @@ mod tests {
         assert_eq!(&jpeg[..2], &[0xff, 0xd8]);
         let decoded = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (32, 16));
+    }
+
+    struct CounterCapture(std::sync::atomic::AtomicUsize);
+
+    impl CaptureBackend for CounterCapture {
+        fn capture(&mut self) -> Result<Frame> {
+            let value = ((self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) * 40) % 240) as u8;
+            Frame::new(24, 24, vec![value; 24 * 24 * 4])
+        }
+    }
+
+    #[test]
+    fn capture_pump_keeps_a_latest_changed_frame_without_a_display() {
+        let backend = CounterCapture(std::sync::atomic::AtomicUsize::new(1));
+        let mut pump = CapturePump::spawn(backend, std::time::Duration::from_millis(25));
+        let first = pump.capture().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(65));
+        let later = pump.capture().unwrap();
+        assert_ne!(first.rgba, later.rgba);
     }
 
     #[test]

@@ -622,7 +622,46 @@ impl Action {
             let object = args.as_object_mut().ok_or_else(|| anyhow!("Action arguments must be an object"))?;
             object.insert("action".into(), Value::String(name.to_owned()));
         }
-        serde_json::from_value(args).context("Action arguments do not match the action schema")
+        let action: Self = serde_json::from_value(args).context("Action arguments do not match the action schema")?;
+        action.validate()?;
+        Ok(action)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        fn coordinate(value: f32) -> bool { value.is_finite() && (0.0..=1.0).contains(&value) }
+        match self {
+            Self::MoveCursor { x, y } | Self::Click { x, y, .. } => {
+                if !coordinate(*x) || !coordinate(*y) { return Err(anyhow!("Coordinates must be normalized from 0 to 1")); }
+            }
+            Self::Drag { x1, y1, x2, y2 } => {
+                if ![x1, y1, x2, y2].into_iter().all(|value| coordinate(*value)) {
+                    return Err(anyhow!("Drag coordinates must be normalized from 0 to 1"));
+                }
+            }
+            Self::Scroll { dx, dy } => {
+                if !dx.is_finite() || !dy.is_finite() || dx.abs() > 4000.0 || dy.abs() > 4000.0 {
+                    return Err(anyhow!("Scroll amounts are outside the safe range"));
+                }
+            }
+            Self::TypeText { text } if text.is_empty() || text.chars().count() > 8000 => return Err(anyhow!("Text length must be between 1 and 8000 characters")),
+            Self::Key { combo } if combo.trim().is_empty() || combo.len() > 64 => return Err(anyhow!("Keyboard shortcut is missing or too long")),
+            Self::OpenApp { name } if name.trim().is_empty() || name.len() > 128 => return Err(anyhow!("Application name is missing or too long")),
+            Self::FocusWindow { title } if title.trim().is_empty() || title.len() > 256 => return Err(anyhow!("Window title is missing or too long")),
+            Self::Wait { ms } if *ms > 10_000 => return Err(anyhow!("Wait is limited to ten seconds")),
+            Self::ScreenshotCrop { x, y, width, height } => {
+                if !coordinate(*x) || !coordinate(*y) || !width.is_finite() || !height.is_finite()
+                    || *width <= 0.0 || *height <= 0.0 || *x + *width > 1.0 || *y + *height > 1.0 {
+                    return Err(anyhow!("Crop rectangle must stay inside normalized screen bounds"));
+                }
+            }
+            Self::AskUser { question } if question.trim().is_empty() || question.len() > 1000 => return Err(anyhow!("Question is missing or too long")),
+            Self::Done { summary } if summary.trim().is_empty() || summary.len() > 2000 => return Err(anyhow!("Completion summary is missing or too long")),
+            _ => {}
+        }
+        if let Self::Click { count, .. } = self {
+            if !(1..=2).contains(count) { return Err(anyhow!("Only single and double clicks are supported")); }
+        }
+        Ok(())
     }
 
     pub fn is_done(&self) -> bool { matches!(self, Self::Done { .. }) }
@@ -867,6 +906,18 @@ mod tests {
         assert_eq!(openai_body["stream"], true);
         assert_eq!(openai_body["messages"][1]["content"][1]["type"], "image_url");
         assert!(!openai_body["tools"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn action_validation_rejects_out_of_range_and_oversized_requests() {
+        let offscreen = Action::MoveCursor { x: 1.2, y: 0.5 };
+        assert!(offscreen.validate().is_err());
+        let long_wait = Action::Wait { ms: 10_001 };
+        assert!(long_wait.validate().is_err());
+        let valid_crop = Action::ScreenshotCrop { x: 0.1, y: 0.1, width: 0.5, height: 0.5 };
+        assert!(valid_crop.validate().is_ok());
+        let overflowing_crop = Action::ScreenshotCrop { x: 0.8, y: 0.1, width: 0.4, height: 0.2 };
+        assert!(overflowing_crop.validate().is_err());
     }
 
     #[test]

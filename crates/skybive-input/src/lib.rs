@@ -117,6 +117,27 @@ impl WindowsInput {
         Self::send(&inputs)
     }
 
+    fn open_app(name: &str) -> Result<()> {
+        let executable = match name.trim().to_ascii_lowercase().as_str() {
+            "notepad" => "notepad.exe",
+            "calculator" => "calc.exe",
+            "paint" => "mspaint.exe",
+            "file explorer" => "explorer.exe",
+            _ => return Err(anyhow::anyhow!("Only Notepad, Calculator, Paint, and File Explorer can be launched")),
+        };
+        let mut directory = vec![0u16; 260];
+        let length = unsafe { get_system_directory_w_native(directory.as_mut_ptr(), directory.len() as u32) } as usize;
+        if length == 0 || length >= directory.len() {
+            return Err(anyhow::anyhow!("Could not determine the Windows system directory"));
+        }
+        let executable_path = format!("{}\{executable}", String::from_utf16_lossy(&directory[..length]));
+        let path_wide: Vec<u16> = executable_path.encode_utf16().chain(std::iter::once(0)).collect();
+        let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let result = unsafe { shell_execute_w_native(std::ptr::null_mut(), operation.as_ptr(), path_wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+        if result as isize <= 32 { return Err(anyhow::anyhow!("Windows could not launch the selected built-in app")); }
+        Ok(())
+    }
+
     fn focus_window(title: &str) -> Result<()> {
         let wide_title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
         let window = unsafe { find_window_w_native(std::ptr::null(), wide_title.as_ptr()) };
@@ -167,10 +188,11 @@ impl ActionExecutor for WindowsInput {
             }
             TypeText { text } => Self::text(&text),
             Key { combo } => Self::shortcut(&combo),
+            OpenApp { name } => Self::open_app(&name),
             FocusWindow { title } => Self::focus_window(&title),
             Wait { ms } => { tokio::time::sleep(std::time::Duration::from_millis(ms)).await; Ok(()) }
             Done { .. } => Ok(()),
-            OpenApp { .. } | ScreenshotCrop { .. } | AskUser { .. } => Err(anyhow::anyhow!("This action is not supported by the Windows input backend yet")),
+            ScreenshotCrop { .. } | AskUser { .. } => Err(anyhow::anyhow!("This action is not supported by the Windows input backend yet")),
         }
     }
 }
@@ -237,6 +259,8 @@ const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 #[cfg(windows)]
 const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 #[cfg(windows)]
+const SW_SHOWNORMAL: i32 = 1;
+#[cfg(windows)]
 const SW_RESTORE: i32 = 9;
 #[cfg(windows)]
 const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -258,4 +282,18 @@ unsafe extern "system" {
     fn show_window_native(window: *mut std::ffi::c_void, command: i32) -> i32;
     #[link_name = "SetForegroundWindow"]
     fn set_foreground_window_native(window: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    #[link_name = "GetSystemDirectoryW"]
+    fn get_system_directory_w_native(buffer: *mut u16, size: u32) -> u32;
+}
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+unsafe extern "system" {
+    #[link_name = "ShellExecuteW"]
+    fn shell_execute_w_native(window: *mut std::ffi::c_void, operation: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show_command: i32) -> *mut std::ffi::c_void;
 }

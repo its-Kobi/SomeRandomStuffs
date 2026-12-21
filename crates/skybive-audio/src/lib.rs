@@ -2,7 +2,7 @@
 
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SizedSample};
+use cpal::{FromSample, SizedSample};
 use std::sync::{Arc, Mutex};
 
 /// Captures are capped at one minute so an unattended microphone cannot grow memory without bound.
@@ -112,7 +112,7 @@ pub fn play_wav(wav: Vec<u8>) -> Result<()> {
     }
     let mut buffer = PLAYBACK_BUFFER.lock().map_err(|_| anyhow!("Audio playback buffer was unavailable"))?;
     *buffer = wav;
-    let played = unsafe { play_sound_w_native(buffer.as_ptr().cast(), std::ptr::null(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+    let played = unsafe { play_sound_w_native(buffer.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
     if played == 0 {
         return Err(anyhow!("Windows could not play the synthesized audio"));
     }
@@ -122,7 +122,7 @@ pub fn play_wav(wav: Vec<u8>) -> Result<()> {
 #[cfg(windows)]
 pub fn stop_playback() {
     if let Ok(mut buffer) = PLAYBACK_BUFFER.lock() {
-        unsafe { play_sound_w_native(std::ptr::null(), std::ptr::null(), 0) };
+        unsafe { play_sound_w_native(std::ptr::null(), std::ptr::null_mut(), 0) };
         buffer.clear();
     }
 }

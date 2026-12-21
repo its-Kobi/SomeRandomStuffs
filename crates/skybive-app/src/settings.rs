@@ -162,6 +162,7 @@ impl SettingsApp {
             self.agent_text.clear();
             self.agent_actions.clear();
             thread::spawn(move || {
+                let event_sender = tx.clone();
                 let result = tokio::runtime::Builder::new_current_thread().enable_all().build()
                     .map_err(|_| "Could not start the task runtime".to_owned())
                     .and_then(|runtime| runtime.block_on(async move {
@@ -174,7 +175,7 @@ impl SettingsApp {
                         let input = StubInput::default();
                         let mut agent = AgentLoop::new(capture, input.clone()).with_cancellation(cancellation);
                         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-                        let text_tx = tx.clone();
+                        let text_tx = event_sender.clone();
                         let event_task = tokio::spawn(async move {
                             while let Some(event) = event_rx.recv().await {
                                 let ProviderEvent::TextDelta(text) = event;

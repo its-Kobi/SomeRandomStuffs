@@ -175,9 +175,8 @@ impl SettingsApp {
                         let text_tx = tx.clone();
                         let event_task = tokio::spawn(async move {
                             while let Some(event) = event_rx.recv().await {
-                                if let ProviderEvent::TextDelta(text) = event {
-                                    let _ = text_tx.send(AgentUiMessage::Text(text));
-                                }
+                                let ProviderEvent::TextDelta(text) = event;
+                                let _ = text_tx.send(AgentUiMessage::Text(text));
                             }
                         });
                         let run = agent.run(&provider, &prompt, event_tx).await;

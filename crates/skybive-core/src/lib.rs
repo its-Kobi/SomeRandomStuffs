@@ -586,11 +586,9 @@ where
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum MouseButton { Left, Right, Middle }
-
-impl Default for MouseButton { fn default() -> Self { Self::Left } }
+pub enum MouseButton { #[default] Left, Right, Middle }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "action", rename_all = "snake_case")]

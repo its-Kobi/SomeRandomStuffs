@@ -411,7 +411,7 @@ fn draw_bloom(ui: &mut egui::Ui, time: f64) {
     painter.add(egui::Shape::convex_polygon(
         triangle,
         Color32::from_rgb(13, 39, 73),
-        egui::Stroke::new(1.5, Color32::from_rgb(242, 252, 255)),
+        egui::Stroke::new(1.5_f32, Color32::from_rgb(242, 252, 255)),
     ));
 }
 

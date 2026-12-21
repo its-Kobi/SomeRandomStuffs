@@ -1,1 +1,21 @@
-# SomeRandomStuffs
+# SkyBive
+
+SkyBive is an open-source, bring-your-own-keys desktop assistant workspace, built Rust-first with Windows as the first target. The initial workspace establishes the application and platform crate boundaries; provider configuration, secure credentials and a connection test are the first functional slice.
+
+## Build and run
+
+Install a current stable Rust toolchain, then from this repository root:
+
+```sh
+cargo run --release -p skybive-app
+```
+
+Build all workspace crates with `cargo build --release`; run static checks with `cargo clippy --workspace --all-targets -- -D warnings`.
+
+## Provider setup
+
+In the app's Settings, choose a provider, provide the model and API key, then use **Test connection**. API keys are written only to the operating system credential vault (via `keyring`); settings on disk contain provider/model metadata only. The current connection probe uses each provider's low-cost models endpoint (or a minimal authenticated model request where model listing is not supported).
+
+## Current scope
+
+Provider settings and connection testing are functional. Screen capture, computer input, voice, the transparent overlay, streaming agent loop, and safety confirmations are planned; see [docs/PROGRESS.md](docs/PROGRESS.md). Platform implementations will remain behind crate-level traits so non-Windows backends can be added later.

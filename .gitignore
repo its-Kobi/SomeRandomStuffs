@@ -1,0 +1,12 @@
+/target/
+*.log
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+config.toml
+.DS_Store
+Thumbs.db

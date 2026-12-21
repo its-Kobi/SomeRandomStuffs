@@ -1,0 +1,13 @@
+[package]
+name = "skybive-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+skybive-core = { path = "../skybive-core" }
+skybive-capture = { path = "../skybive-capture" }
+skybive-input = { path = "../skybive-input" }
+skybive-audio = { path = "../skybive-audio" }
+skybive-overlay = { path = "../skybive-overlay" }

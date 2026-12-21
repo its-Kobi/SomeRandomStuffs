@@ -411,7 +411,7 @@ fn action_summary(action: &Action) -> String {
         Action::FocusWindow { .. } => "focused matching window".into(),
         Action::Wait { ms } => format!("waited {ms} ms"),
         Action::Done { summary } => format!("completed: {summary}"),
-        Action::OpenApp { .. } | Action::ScreenshotCrop { .. } | Action::AskUser { .. } => "unsupported action".into(),
+        Action::ScreenshotCrop { .. } | Action::AskUser { .. } => "unsupported action".into(),
     }
 }
 

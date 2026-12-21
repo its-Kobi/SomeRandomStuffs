@@ -734,7 +734,7 @@ where
         if prompt.trim().is_empty() { return Err(anyhow!("Enter a task prompt first")); }
         let mut run = AgentRun::default();
         let mut context = String::new();
-        for step in 0..self.max_steps {
+        for _ in 0..self.max_steps {
             if self.cancellation.load(Ordering::Relaxed) {
                 run.cancelled = true;
                 break;

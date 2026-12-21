@@ -15,11 +15,35 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo build --release --workspace 2>&1 | Tee-Object -FilePath build.log
+          $buildExit = $LASTEXITCODE
+          if ($buildExit -ne 0) {
+            Select-String -Path build.log -Pattern '^error(\[|:)|^\s+--> |^\s+= |^help:' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+          }
+          exit $buildExit
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | Tee-Object -FilePath clippy.log
+          $clippyExit = $LASTEXITCODE
+          if ($clippyExit -ne 0) {
+            Select-String -Path clippy.log -Pattern '^error(\[|:)|^warning:|^\s+--> |^\s+= |^help:' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+          }
+          exit $clippyExit
       - name: Test
-        run: cargo test --workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test --workspace 2>&1 | Tee-Object -FilePath test.log
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) {
+            Select-String -Path test.log -Pattern '^error(\[|:)|^warning:|^failures:|^test .* FAILED|^\s+--> |^\s+= |^help:' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+          }
+          exit $testExit
       - name: Upload exe
         uses: actions/upload-artifact@v4
         with:

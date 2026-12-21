@@ -1,3 +1,15 @@
-fn main() {
-    println!("SkyBive workspace is ready. Provider settings are available in the desktop app build.");
+mod settings;
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([680.0, 650.0])
+            .with_min_inner_size([600.0, 560.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "SkyBive Settings",
+        options,
+        Box::new(|_creation_context| Ok(Box::new(settings::SettingsApp::load()))),
+    )
 }

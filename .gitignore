@@ -8,5 +8,6 @@
 *.p12
 *.pfx
 config.toml
+settings.toml
 .DS_Store
 Thumbs.db

@@ -7,7 +7,7 @@
 - Repository hygiene, initial build/run documentation, and Bloom SVG asset.
 
 ## Partial
-- Capture currently observes only the primary display. `StubInput` records but does not execute actions. Screenshot crop, real Windows input, user-confirmation handling, coordinate mapping, and UI Automation remain unimplemented.
+- Capture currently observes only the primary display. A native Windows `SendInput` backend now maps normalized coordinates to the primary monitor and supports pointer movement, clicks, drags, scrolling, Unicode text and common shortcuts. It is opt-in per session and must pass Windows CI and desktop testing before being considered verified. App launch/window focus, screenshot crops, per-action approval, and UI Automation are not implemented; unsupported actions fail explicitly.
 - The separate transparent, always-on-top, mouse-pass-through Bloom/status viewport passes Windows CI in run [50820701649](https://github.com/its-Kobi/SomeRandomStuffs/actions/runs/50820701649). Hands-on desktop behavior is untested, and the custom cursor is not yet linked to model targets. Voice, interruption hotkey, action-history persistence, and safety confirmations are pending.
 - Settings UI is functional for provider/model/key selection; credential behavior has not been exercised interactively on a Windows desktop.
 

@@ -3,7 +3,8 @@ use keyring::Entry;
 use skybive_core::{
     Action, AgentLoop, AgentRun, AppConfig, HttpProvider, ModelRole, Provider, ProviderEvent, ProviderKind,
 };
-use skybive_input::StubInput;
+#[cfg(windows)]
+use skybive_input::WindowsInput;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -23,6 +24,7 @@ pub struct SettingsApp {
     testing: bool,
     show_agent: bool,
     overlay_enabled: bool,
+    real_input_enabled: bool,
     prompt: String,
     agent_status: String,
     agent_text: String,
@@ -55,6 +57,7 @@ impl SettingsApp {
             testing: false,
             show_agent: true,
             overlay_enabled: true,
+            real_input_enabled: false,
             prompt: String::new(),
             agent_status: "Ready. Enter a desktop task to inspect the screen.".into(),
             agent_text: String::new(),
@@ -142,6 +145,11 @@ impl SettingsApp {
             self.agent_status = "Enter a task prompt first.".into();
             return;
         }
+        #[cfg(windows)]
+        if !self.real_input_enabled {
+            self.agent_status = "Enable real input only when you are ready for SkyBive to control the mouse and keyboard.".into();
+            return;
+        }
         let profile = self.config.planner.clone();
         let key = match get_key(ModelRole::Planner) {
             Ok(key) if !key.is_empty() => key,
@@ -174,8 +182,8 @@ impl SettingsApp {
                             skybive_capture::WindowsCapture::primary,
                             std::time::Duration::from_millis(100),
                         );
-                        let input = StubInput::default();
-                        let mut agent = AgentLoop::new(capture, input.clone()).with_cancellation(cancellation);
+                        let input = WindowsInput;
+                        let mut agent = AgentLoop::new(capture, input).with_cancellation(cancellation);
                         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
                         let text_tx = event_sender.clone();
                         let event_task = tokio::spawn(async move {
@@ -306,7 +314,10 @@ impl eframe::App for SettingsApp {
                         run_agent_requested = true;
                     }
                     ui.checkbox(&mut self.overlay_enabled, "Floating Bloom");
-                    ui.label(RichText::new("Windows capture · simulated input only").small().color(Color32::from_rgb(92, 126, 151)));
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.real_input_enabled, "Allow real mouse and keyboard input for this session");
+                    ui.label(RichText::new("Off by default").small().color(Color32::from_rgb(92, 126, 151)));
                 });
                 ui.add_space(8.0);
                 egui::Frame::default().fill(Color32::from_white_alpha(190)).rounding(egui::Rounding::same(12.0)).inner_margin(12.0).show(ui, |ui| {
@@ -320,7 +331,7 @@ impl eframe::App for SettingsApp {
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("Safety note: the screen is sent to your selected planner provider. The current input backend only records actions; it does not operate the computer.").small().color(Color32::from_rgb(103, 125, 142)));
+                ui.label(RichText::new("Safety: screen frames are sent to your selected planner. Real input is opt-in each session; when enabled, model actions control the mouse and keyboard. Stop cancels the task. Never use this on sensitive screens.").small().color(Color32::from_rgb(103, 125, 142)));
             } else {
                 ui.label(RichText::new("MODEL ROLE").size(11.0).strong().color(Color32::from_rgb(92, 126, 151)));
                 egui::ComboBox::from_id_salt("role_select")

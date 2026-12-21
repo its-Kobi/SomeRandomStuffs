@@ -680,11 +680,7 @@ pub fn action_tools() -> Vec<ToolDefinition> {
         ("scroll", "Scroll by horizontal and vertical amounts.", json!({"dx":{"type":"number"},"dy":{"type":"number"}}), vec!["dx","dy"]),
         ("type_text", "Type ordinary text into the focused non-password field.", json!({"text":{"type":"string"}}), vec!["text"]),
         ("key", "Press a keyboard shortcut such as Ctrl+L.", json!({"combo":{"type":"string"}}), vec!["combo"]),
-        ("open_app", "Open an installed desktop application by name.", json!({"name":{"type":"string"}}), vec!["name"]),
-        ("focus_window", "Focus a visible window by title.", json!({"title":{"type":"string"}}), vec!["title"]),
         ("wait", "Wait briefly for the interface to settle.", json!({"ms":{"type":"integer","minimum":0,"maximum":10000}}), vec!["ms"]),
-        ("screenshot_crop", "Request a high-resolution crop in normalized screen coordinates.", json!({"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}), vec!["x","y","width","height"]),
-        ("ask_user", "Ask the user a clarifying question.", json!({"question":{"type":"string"}}), vec!["question"]),
         ("done", "Finish the task and report its outcome.", json!({"summary":{"type":"string"}}), vec!["summary"]),
     ];
     specs.into_iter().map(|(name, description, properties, required)| ToolDefinition {
@@ -754,7 +750,7 @@ where
                 ChatMessage::text("user", if context.is_empty() { prompt.to_owned() } else { format!("{prompt}\n\nRecent action results: {context}\nInspect the attached current frame and continue or call done.") }),
             ];
             // The user message is deliberately the final one; provider adapters attach the current frame to it.
-            let image_url = if changed || step == 0 { self.last_image.clone() } else { None };
+            let image_url = self.last_image.clone();
             let request = ProviderRequest { messages, tools: Some(action_tools()), image_url };
             let cancellation = self.cancellation.clone();
             let reply = tokio::select! {
@@ -880,6 +876,13 @@ mod tests {
     fn action_schema_accepts_provider_tool_call_arguments() {
         let action = Action::from_tool_call(&json!({"name":"click","arguments":{"x":0.2,"y":0.7,"button":"right"}})).unwrap();
         assert_eq!(action, Action::Click { x: 0.2, y: 0.7, button: MouseButton::Right, count: 1 });
+    }
+
+    #[test]
+    fn exposed_tools_are_limited_to_supported_desktop_actions() {
+        let tool_names: Vec<_> = action_tools().into_iter().map(|tool| tool.name).collect();
+        let names: Vec<_> = tool_names.iter().map(String::as_str).collect();
+        assert_eq!(names, vec!["move_cursor", "click", "drag", "scroll", "type_text", "key", "wait", "done"]);
     }
 
     #[test]

@@ -145,7 +145,7 @@ impl ActionExecutor for WindowsInput {
             }
             TypeText { text } => Self::text(&text),
             Key { combo } => Self::shortcut(&combo),
-            Wait { ms } => { std::thread::sleep(std::time::Duration::from_millis(ms)); Ok(()) }
+            Wait { ms } => { tokio::time::sleep(std::time::Duration::from_millis(ms)).await; Ok(()) }
             Done { .. } => Ok(()),
             OpenApp { .. } | FocusWindow { .. } | ScreenshotCrop { .. } | AskUser { .. } => Err(anyhow::anyhow!("This action is not supported by the Windows input backend yet")),
         }

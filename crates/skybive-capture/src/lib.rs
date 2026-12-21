@@ -218,7 +218,7 @@ pub struct WindowsCapture {
 impl WindowsCapture {
     pub fn primary() -> Result<Self> {
         let monitors = xcap::Monitor::all().map_err(|error| anyhow!("Could not enumerate displays: {error}"))?;
-        let monitor = monitors.into_iter().find(|monitor| monitor.is_primary())
+        let monitor = monitors.into_iter().find(|monitor| monitor.is_primary().unwrap_or(false))
             .or_else(|| xcap::Monitor::all().ok().and_then(|mut monitors| if monitors.is_empty() { None } else { Some(monitors.remove(0)) }))
             .ok_or_else(|| anyhow!("No display is available for capture"))?;
         Ok(Self { monitor })
